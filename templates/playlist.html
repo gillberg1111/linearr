@@ -165,8 +165,8 @@
   {% if playlist.sort_mode == 'rotation_slots' %}
     <form method="post" data-ajax action="{{ url_for('change_slot_count', playlist_id=playlist.id) }}"
           class="sort-mode-bar sort-mode-bar-inline">
-      <span class="sort-mode-label">Slot count</span>
-      <input type="number" name="slot_count" min="1" max="50" step="1"
+      <label class="sort-mode-label" for="slotCountInput">Slot count</label>
+      <input type="number" id="slotCountInput" name="slot_count" min="1" max="50" step="1"
              value="{{ playlist.slot_count }}" class="number-input" required>
       <button type="submit" class="btn btn-sm">Update</button>
       <span class="hint">How many shows play at once. Later shows wait, in this list's order, and fill a slot when one finishes. At or above the number of shows, this matches Rotation.</span>

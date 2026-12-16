@@ -4895,6 +4895,93 @@ def test_rebuild_tail_on_slots_uses_full_episode_history():
           fake.added == expected, f"got {fake.added}")
 
 
+def test_remove_active_show_rebuilds_rotation_slots_order():
+    """remove_show_from_playlist must rewrite a Rolling Slots playlist.
+
+    Deleting only the removed show's episodes leaves the old rotation with
+    holes. The stored order has to match a fresh slot build of the shows
+    that remain.
+    """
+    import os, tempfile
+    import db as _db_mod
+    import service as _svc
+    from rotation import PlaylistItem
+
+    def ep(show, n):
+        return PlaylistItem(f"{show}-{n}", show, 1, n, view_count=0)
+
+    episodes = {
+        "101": [ep("101", i) for i in range(1, 4)],
+        "102": [ep("102", i) for i in range(1, 3)],
+        "103": [ep("103", i) for i in range(1, 3)],
+    }
+    initial = rotation.interleave_slots(
+        [episodes["101"], episodes["102"], episodes["103"]], 2,
+    )
+    fresh = [
+        e.rating_key for e in rotation.interleave_slots(
+            [episodes["101"], episodes["103"]], 2,
+        )
+    ]
+    holed = [e.rating_key for e in initial if e.show_rating_key != "102"]
+    check("slots remove: hole-only order differs from a fresh build",
+          holed != fresh, f"holed {holed} fresh {fresh}")
+
+    class _Store:
+        def __init__(self, items):
+            self.items = list(items)
+
+        def get_playlist_items(self, pl_id):
+            return list(self.items)
+
+        def remove_items_from_playlist(self, pl_id, keys):
+            drop = set(keys)
+            self.items = [it for it in self.items if it.rating_key not in drop]
+
+        def add_items_to_playlist(self, pl_id, keys):
+            raise AssertionError(f"append is the wrong repair for a slot reorder: {keys}")
+
+        def replace_playlist_items(self, pl_id, ordered):
+            by_key = {it.rating_key: it for it in self.items}
+            self.items = [by_key[k] for k in ordered]
+
+    orig_path = _db_mod.DB_PATH
+    tmp = tempfile.mktemp(suffix=".db")
+    store = _Store(initial)
+    orig_clients = _svc._clients_for_playlist
+    orig_eps = _svc._episodes_for_config
+    try:
+        _db_mod.DB_PATH = tmp
+        _db_mod.init_db()
+        pid = _db_mod.create_playlist(
+            "Slots", sort_mode="rotation_slots", backend="plex",
+        )
+        _db_mod.set_slot_count(pid, 2)
+        _db_mod.set_plex_rating_key(pid, "pl-slots")
+        _db_mod.add_shows(pid, [
+            {"rating_key": key, "title": key, "plex_show_item_id": key}
+            for key in ("101", "102", "103")
+        ])
+        _svc._clients_for_playlist = lambda row: [("plex", store, "pl-slots")]
+        _svc._episodes_for_config = (
+            lambda c, be, unwatched_only=False: episodes[c.rating_key]
+        )
+        _svc.remove_show_from_playlist(pid, "102")
+        stored = [it.rating_key for it in store.items]
+        check("slots remove: stored order matches a fresh build of A and C",
+              stored == fresh, f"got {stored} expected {fresh}")
+        check("slots remove: active show is gone from the playlist row",
+              _db_mod.get_show(pid, "102") is None)
+    finally:
+        _svc._clients_for_playlist = orig_clients
+        _svc._episodes_for_config = orig_eps
+        _db_mod.DB_PATH = orig_path
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
 def test_slot_count_column_migrates_with_default():
     """Existing playlists keep their sort mode. The new column defaults to 4."""
     import os, tempfile

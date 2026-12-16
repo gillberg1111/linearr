@@ -96,7 +96,7 @@
 
       <div class="sort-mode-bar mode-slot-count"
            {% if sort_mode != 'rotation_slots' %}hidden{% endif %}>
-        <span class="sort-mode-label">Slot count</span>
+        <label class="sort-mode-label" for="slotCountInput">Slot count</label>
         <input type="number" name="slot_count" id="slotCountInput"
                min="1" max="50" step="1"
                value="{{ slot_count or 4 }}" class="number-input">

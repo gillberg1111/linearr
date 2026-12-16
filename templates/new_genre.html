@@ -126,7 +126,7 @@
           <span class="hint">episodes per show before rotating.</span>
         </div>
         <div class="sort-inline-row" id="genreSlotRow" {% if prev_sort_mode != 'rotation_slots' %}hidden{% endif %}>
-          <span class="sort-mode-label" style="text-transform:none;font-size:0.82rem">Slot count</span>
+          <label class="sort-mode-label" for="genreSlotCountInput" style="text-transform:none;font-size:0.82rem">Slot count</label>
           <input type="number" name="slot_count" id="genreSlotCountInput"
                  min="1" max="50" step="1"
                  value="{{ prev_slot_count or 4 }}" class="number-input" style="width:64px">

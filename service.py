@@ -970,6 +970,14 @@ def remove_show_from_playlist(playlist_id: int, show_rating_key: str) -> None:
 
     db.remove_show(playlist_id, show_rating_key)
 
+    # Deleting the show's episodes leaves the old round with holes. Rolling
+    # Slots has to be rebuilt from the shows that remain; the other modes
+    # already keep a stable order when one show is simply dropped. The rebuild
+    # uses the same tail splice as sync, so the played head stays put.
+    if (row["sort_mode"] or "") == "rotation_slots":
+        full_configs = [_config_from_row(r) for r in db.list_shows(playlist_id)]
+        _rebuild_playlist_tails(row, full_configs, op_label="remove_show slots rebuild")
+
 
 # --------------------------------------------------------------------------- #
 # Reorder rotation
