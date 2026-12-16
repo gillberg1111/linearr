@@ -1259,10 +1259,12 @@ input.rules-add-value-text { width: 320px; max-width: 100%; text-align: left; }
 .pill-toggle.pill-toggle-3 .pill { padding-left: 0.7rem; padding-right: 0.7rem; }
 
 /* Five-pill picker (v1.3.0 — sort modes). Allow wrapping on narrow viewports. */
-.pill-toggle.pill-toggle-5 {
+.pill-toggle.pill-toggle-5,
+.pill-toggle.pill-toggle-6 {
   flex-wrap: wrap;
 }
-.pill-toggle.pill-toggle-5 .pill {
+.pill-toggle.pill-toggle-5 .pill,
+.pill-toggle.pill-toggle-6 .pill {
   padding-left: 0.6rem;
   padding-right: 0.6rem;
   font-size: 0.9rem;
@@ -1809,7 +1811,8 @@ input.rules-add-value-text { width: 320px; max-width: 100%; text-align: left; }
   /* Keep pills in a single scrollable row — wrapping breaks the connected border-radius group */
   .pill-toggle { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
   .pill-toggle::-webkit-scrollbar { display: none; }
-  .pill-toggle.pill-toggle-5 { flex-wrap: nowrap; }  /* override global wrap rule */
+  .pill-toggle.pill-toggle-5,
+  .pill-toggle.pill-toggle-6 { flex-wrap: nowrap; }  /* override global wrap rule */
 
   .options-bar { flex-direction: column; align-items: flex-start; }
 

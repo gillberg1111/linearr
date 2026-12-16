@@ -760,9 +760,174 @@ def test_rebuild_tail_shuffle_drops_kept():
 def test_valid_sort_modes_constant():
     """VALID_SORT_MODES is the source of truth other modules import."""
     expected = {"rotation", "rotation_weighted", "rotation_blocks",
-                "air_date", "shuffle_chronological"}
-    check("rotation.VALID_SORT_MODES has all 5 modes",
+                "air_date", "shuffle_chronological", "rotation_slots"}
+    check("rotation.VALID_SORT_MODES has all 6 modes",
           set(rotation.VALID_SORT_MODES) == expected, f"got {rotation.VALID_SORT_MODES}")
+
+
+def _slot_keys(shows, n):
+    return [r.rating_key for r in rotation.interleave_slots(shows, n)]
+
+
+def _eps(show, n, watched_through=0):
+    return [mk(show, 1, i, vc=1 if i <= watched_through else 0) for i in range(1, n + 1)]
+
+
+def test_slots_promotes_waiting_show_into_same_slot():
+    """Issue #23: slots A B C D with E waiting. When B ends, the order is A E C D."""
+    shows = [_eps("A", 3), _eps("B", 1), _eps("C", 3), _eps("D", 3), _eps("E", 2)]
+    keys = _slot_keys(shows, 4)
+    expected = [
+        "A-1-1", "B-1-1", "C-1-1", "D-1-1",
+        "A-1-2", "E-1-1", "C-1-2", "D-1-2",
+        "A-1-3", "E-1-2", "C-1-3", "D-1-3",
+    ]
+    check("slots: B's slot is filled by E, others stay put", keys == expected, f"got {keys}")
+
+
+def test_slots_same_round_fills_left_to_right():
+    """Two shows ending in one round are replaced left to right from the waiting list."""
+    shows = [_eps("A", 2), _eps("B", 1), _eps("C", 1), _eps("D", 3), _eps("E", 2)]
+    keys = _slot_keys(shows, 3)
+    expected = [
+        "A-1-1", "B-1-1", "C-1-1",
+        "A-1-2", "D-1-1", "E-1-1",
+        "D-1-2", "E-1-2",
+        "D-1-3",
+    ]
+    check("slots: same-round openings fill left to right", keys == expected, f"got {keys}")
+
+
+def test_slots_shrinks_when_waiting_list_is_empty():
+    """An exhausted slot with nothing waiting is skipped. The rotation gets shorter."""
+    shows = [_eps("A", 1), _eps("B", 1), _eps("C", 2)]
+    keys = _slot_keys(shows, 2)
+    expected = ["A-1-1", "B-1-1", "C-1-1", "C-1-2"]
+    check("slots: empty waiting list shrinks the rotation", keys == expected, f"got {keys}")
+
+
+def test_slots_matches_rotation_when_n_covers_every_show():
+    """N >= number of shows is plain round-robin, including uneven lengths."""
+    shows = [_eps("A", 2), _eps("B", 4), _eps("C", 1), _eps("D", 3)]
+    plain = [r.rating_key for r in rotation.interleave(shows)]
+    for n in (4, 5, 100):
+        got = _slot_keys(shows, n)
+        check(f"slots: N={n} matches rotation", got == plain, f"got {got} vs {plain}")
+
+
+def test_slots_one_slot_plays_each_show_straight_through():
+    shows = [_eps("A", 2), _eps("B", 2), _eps("C", 1)]
+    keys = _slot_keys(shows, 1)
+    expected = ["A-1-1", "A-1-2", "B-1-1", "B-1-2", "C-1-1"]
+    check("slots: N=1 plays shows one after another", keys == expected, f"got {keys}")
+
+
+def test_slots_count_below_one_clamps_to_one():
+    shows = [_eps("A", 2), _eps("B", 1)]
+    check("slots: N=0 clamps to sequential playback",
+          _slot_keys(shows, 0) == ["A-1-1", "A-1-2", "B-1-1"],
+          f"got {_slot_keys(shows, 0)}")
+
+
+def test_slots_empty_input():
+    check("slots: empty input", rotation.interleave_slots([], 4) == [])
+    check("slots: all empty shows", rotation.interleave_slots([[], []], 2) == [])
+
+
+def test_slots_new_show_joins_end_of_waiting_list():
+    """A show appended to the playlist order waits behind shows already waiting."""
+    before = [_eps("A", 1), _eps("B", 3), _eps("C", 2)]
+    after = before + [_eps("D", 2)]
+    before_keys = _slot_keys(before, 2)
+    after_keys = _slot_keys(after, 2)
+    check("slots: without the new show, C replaces A",
+          before_keys == ["A-1-1", "B-1-1", "C-1-1", "B-1-2", "C-1-2", "B-1-3"],
+          f"got {before_keys}")
+    check("slots: new show D plays only after waiting show C",
+          after_keys == ["A-1-1", "B-1-1", "C-1-1", "B-1-2", "C-1-2", "B-1-3", "D-1-1", "D-1-2"],
+          f"got {after_keys}")
+
+
+def test_slots_removed_waiting_show_promotes_the_next_one():
+    """Dropping a waiting show leaves the active slots alone; the show behind it moves up."""
+    shows = [_eps("A", 3), _eps("B", 2), _eps("D", 2)]
+    keys = _slot_keys(shows, 2)
+    expected = ["A-1-1", "B-1-1", "A-1-2", "B-1-2", "A-1-3", "D-1-1", "D-1-2"]
+    check("slots: removed waiting show, next show takes the opening",
+          keys == expected, f"got {keys}")
+
+
+def test_slots_removed_active_show_recomputes_from_remaining_order():
+    """Removing a show drops it from the show order. The first N that remain are the slots."""
+    shows = [_eps("A", 3), _eps("C", 2), _eps("D", 2)]
+    keys = _slot_keys(shows, 2)
+    expected = ["A-1-1", "C-1-1", "A-1-2", "C-1-2", "A-1-3", "D-1-1", "D-1-2"]
+    check("slots: removed active show, next in order fills a starting slot",
+          keys == expected, f"got {keys}")
+
+
+def test_slots_new_episode_extends_a_show_that_had_ended():
+    """A newly arrived episode keeps that show in its slot until the episode is played."""
+    shows = [_eps("A", 3), _eps("B", 3), _eps("C", 2)]
+    keys = _slot_keys(shows, 2)
+    expected = [
+        "A-1-1", "B-1-1", "A-1-2", "B-1-2", "A-1-3", "B-1-3", "C-1-1", "C-1-2",
+    ]
+    check("slots: extra episode of A plays before the waiting show is promoted",
+          keys == expected, f"got {keys}")
+
+
+def test_rebuild_tail_slots_keeps_slot_positions_across_sync():
+    """Played items are removed from the full sequence. Remainders are not re-dealt.
+
+    A has 5 episodes, B 2, C 4, two slots. The canonical order promotes C when B
+    ends, while A is still running. If the first four of A are already watched,
+    re-interleaving only the leftovers would start C in B's slot too early and
+    put A's last episode first. The tail must follow the original plan.
+    """
+    shows = [_eps("A", 5), _eps("B", 2), _eps("C", 4)]
+    full = _slot_keys(shows, 2)
+    check("slots: canonical order before any drops",
+          full == ["A-1-1", "B-1-1", "A-1-2", "B-1-2", "A-1-3", "C-1-1",
+                   "A-1-4", "C-1-2", "A-1-5", "C-1-3", "C-1-4"],
+          f"got {full}")
+    kept = [PlaylistItem(f"A-1-{i}", "A", 1, i, view_count=1) for i in range(1, 5)]
+    tail = rotation.rebuild_tail(kept, shows, mode="rotation_slots", slot_count=2)
+    keys = [t.rating_key for t in tail]
+    expected = ["B-1-1", "B-1-2", "C-1-1", "C-1-2", "A-1-5", "C-1-3", "C-1-4"]
+    check("slots rebuild: watched prefix dropped, slot plan unchanged",
+          keys == expected, f"got {keys}")
+
+
+def test_rebuild_tail_slots_watched_prefix_is_the_rest_of_the_sequence():
+    shows = [_eps("A", 3), _eps("B", 1), _eps("C", 2), _eps("D", 2)]
+    full = rotation.interleave_slots(shows, 2)
+    kept = [
+        PlaylistItem(ep.rating_key, ep.show_rating_key, ep.season, ep.episode, view_count=1)
+        for ep in full[:3]
+    ]
+    tail = rotation.rebuild_tail(kept, shows, mode="rotation_slots", slot_count=2)
+    check("slots rebuild: tail is the canonical sequence after the watched prefix",
+          [t.rating_key for t in tail] == [ep.rating_key for ep in full[3:]])
+
+
+def test_rebuild_tail_slots_unwatched_tail_drops_watched_episodes():
+    """Watched episodes that are not in the playlist head still occupy slot history."""
+    shows = [_eps("A", 5, watched_through=4), _eps("B", 2), _eps("C", 4)]
+    tail = rotation.rebuild_tail(
+        [], shows, mode="rotation_slots", slot_count=2, unwatched_tail=True,
+    )
+    keys = [t.rating_key for t in tail]
+    expected = ["B-1-1", "B-1-2", "C-1-1", "C-1-2", "A-1-5", "C-1-3", "C-1-4"]
+    check("slots rebuild: unwatched tail omits watched episodes, keeps the plan",
+          keys == expected, f"got {keys}")
+
+
+def test_compose_dispatches_rotation_slots():
+    shows = [_eps("A", 1), _eps("B", 1), _eps("C", 1)]
+    got = [r.rating_key for r in rotation.compose(shows, mode="rotation_slots", slot_count=2)]
+    check("compose: rotation_slots dispatches",
+          got == ["A-1-1", "B-1-1", "C-1-1"], f"got {got}")
 
 
 # --------------------------------------------------------------------------- #
@@ -4681,6 +4846,105 @@ def test_rebuild_tail_on_pruning_reorder():
     finally:
         _svc._episodes_for_config = _orig_ep
         _svc._watched_keep = _orig_wk
+
+
+def test_rebuild_tail_on_slots_uses_full_episode_history():
+    """A pruning sync must still see watched episodes, or slot positions reshuffle.
+
+    A(5, first 4 watched) / B(2) / C(4), two slots. The playlist itself is empty,
+    so nothing is in the kept head. The unwatched tail has to be the canonical
+    order with watched episodes removed — not a fresh deal of whatever is left.
+    """
+    import service as _svc
+    from rotation import PlaylistItem
+
+    def ep(show, n, watched=False):
+        return PlaylistItem(
+            f"{show}-{n}", show, 1, n, view_count=1 if watched else 0,
+        )
+
+    episodes = {
+        "A": [ep("A", i, watched=i <= 4) for i in range(1, 6)],
+        "B": [ep("B", i) for i in range(1, 3)],
+        "C": [ep("C", i) for i in range(1, 5)],
+    }
+    fake = _FakeOrderClient([])
+    cfgs = [
+        _svc.ShowConfig(rating_key=s, plex_rating_key=s, title=s, thumb="")
+        for s in ("A", "B", "C")
+    ]
+    calls = []
+
+    def fake_eps(c, be, unwatched_only=False):
+        calls.append(unwatched_only)
+        return episodes[c.rating_key]
+
+    orig = _svc._episodes_for_config
+    _svc._episodes_for_config = fake_eps
+    try:
+        _svc._rebuild_tail_on(
+            "plex", fake, "pl", cfgs, "rotation_slots", False,
+            pruning_enabled=True, slot_count=2,
+        )
+    finally:
+        _svc._episodes_for_config = orig
+    expected = ["B-1", "B-2", "C-1", "C-2", "A-5", "C-3", "C-4"]
+    check("slots sync: full history fetched even while pruning",
+          calls == [False, False, False], f"got {calls}")
+    check("slots sync: tail follows the original slot plan",
+          fake.added == expected, f"got {fake.added}")
+
+
+def test_slot_count_column_migrates_with_default():
+    """Existing playlists keep their sort mode. The new column defaults to 4."""
+    import os, tempfile
+    import db as _db_mod
+    orig = _db_mod.DB_PATH
+    tmp = tempfile.mktemp(suffix=".db")
+    try:
+        _db_mod.DB_PATH = tmp
+        with _db_mod.connection() as conn:
+            conn.execute(
+                """CREATE TABLE managed_playlists (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL UNIQUE,
+                    created_at TEXT NOT NULL,
+                    sort_mode TEXT NOT NULL DEFAULT 'rotation',
+                    backend TEXT NOT NULL DEFAULT 'plex'
+                )"""
+            )
+            conn.execute(
+                "INSERT INTO managed_playlists (name, created_at, sort_mode) "
+                "VALUES ('Old', 't', 'air_date')"
+            )
+        _db_mod.init_db()
+        row = _db_mod.get_playlist(1)
+        with _db_mod.connection() as conn:
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(managed_playlists)")}
+        check("migration: slot_count column added", "slot_count" in cols)
+        check("migration: existing sort_mode unchanged",
+              row is not None and row["sort_mode"] == "air_date")
+        check("migration: slot_count defaults to 4",
+              row is not None and row["slot_count"] == 4,
+              f"got {None if row is None else row['slot_count']}")
+        pid = _db_mod.create_playlist("New", sort_mode="rotation")
+        fresh = _db_mod.get_playlist(pid)
+        check("migration: new playlist defaults to rotation",
+              fresh["sort_mode"] == "rotation")
+        check("migration: new playlist slot_count defaults to 4",
+              fresh["slot_count"] == 4, f"got {fresh['slot_count']}")
+        _db_mod.set_slot_count(pid, 2)
+        check("migration: set_slot_count persists",
+              _db_mod.get_playlist(pid)["slot_count"] == 2)
+        _db_mod.set_slot_count(pid, 0)
+        check("migration: slot_count clamps to at least 1",
+              _db_mod.get_playlist(pid)["slot_count"] == 1)
+    finally:
+        _db_mod.DB_PATH = orig
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
 
 
 def test_sync_playlist_sentinel():

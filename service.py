@@ -496,6 +496,7 @@ def _rebuild_tail_on(
     pruning_enabled: bool = False,
     keep_last_n: int | None = None,
     reorder_flag: list | None = None,
+    slot_count: int = 4,
 ) -> tuple[int, int]:
     """Recompute the future portion of a playlist on a single backend.
 
@@ -505,6 +506,9 @@ def _rebuild_tail_on(
     `block_size` and `shuffle_seed` are only consulted when `sort_mode` is
     'rotation_blocks' or 'shuffle_chronological' respectively. Per-show
     weights for 'rotation_weighted' come from each ShowConfig.weight.
+    `slot_count` is only consulted for 'rotation_slots'. That mode needs every
+    episode, watched included, so a show that has already ended keeps its
+    slot until a new episode arrives; the tail then drops played items.
     `crossover_map` is only used in 'air_date' mode.
 
     When `pruning_enabled` is True, the watched head buffer is trimmed to the
@@ -530,8 +534,13 @@ def _rebuild_tail_on(
         kept = head
 
     tail_unwatched = unwatched_only or pruning_enabled
+    # Slots are assigned from the full run of each show. Fetching only the
+    # unwatched remainder would forget which show sits in which slot.
+    slots_mode = sort_mode == "rotation_slots"
     shows_episodes = [
-        _episodes_for_config(c, backend, unwatched_only=tail_unwatched)
+        _episodes_for_config(
+            c, backend, unwatched_only=tail_unwatched and not slots_mode,
+        )
         for c in relevant_configs
     ]
     show_order = [c.id_for(backend) for c in relevant_configs]
@@ -539,7 +548,8 @@ def _rebuild_tail_on(
     new_tail = rotation.rebuild_tail(
         kept, shows_episodes, mode=sort_mode, show_order=show_order,
         weights=weights, block_size=block_size, shuffle_seed=shuffle_seed,
-        crossover_map=crossover_map,
+        crossover_map=crossover_map, slot_count=slot_count,
+        unwatched_tail=slots_mode and tail_unwatched,
     )
 
     current_tail = items[splice:]
@@ -599,6 +609,7 @@ def _rebuild_playlist_tails(
     unwatched_only: bool | None = None,
     block_size: int | None = None,
     shuffle_seed: int | None = ...,  # sentinel — None is a valid value
+    slot_count: int | None = None,
     op_label: str = "tail rebuild",
 ) -> tuple[int, int, list[str]]:
     """Iterate every enabled backend for a playlist and rebuild its tail.
@@ -616,6 +627,10 @@ def _rebuild_playlist_tails(
     uw = unwatched_only if unwatched_only is not None else bool(row["unwatched_only"])
     bs = block_size if block_size is not None else int(_row_get(row, "block_size", 1) or 1)
     ss = _row_get(row, "shuffle_seed", None) if shuffle_seed is ... else shuffle_seed
+    sc = slot_count if slot_count is not None else int(
+        _row_get(row, "slot_count", rotation.DEFAULT_SLOT_COUNT) or rotation.DEFAULT_SLOT_COUNT
+    )
+    sc = max(1, sc)
     pe = bool(_row_get(row, "pruning_enabled", 1))
     kln = _watched_keep()
     active_configs = [c for c in full_configs if not c.is_excluded]
@@ -629,6 +644,7 @@ def _rebuild_playlist_tails(
             added, removed = _rebuild_tail_on(
                 tb, client, pl_id, active_configs, sm, uw,
                 block_size=bs, shuffle_seed=ss, crossover_map=crossover_map,
+                slot_count=sc,
                 pruning_enabled=pe, keep_last_n=kln,
                 reorder_flag=reordered,
             )
@@ -653,6 +669,7 @@ def preview_playlist(
     *,
     block_size: int = 1,
     shuffle_seed: int | None = None,
+    slot_count: int = 4,
 ) -> list[dict]:
     """Compute the first `limit` episodes of the resulting playlist on a
     single backend without touching its write APIs. For 'both' playlists,
@@ -662,13 +679,22 @@ def preview_playlist(
     relevant = [c for c in configs if c.id_for(backend)]
     if not relevant:
         relevant = configs
-    shows_eps = [_episodes_for_config(c, backend, unwatched_only=unwatched_only) for c in relevant]
+    slots_mode = sort_mode == "rotation_slots"
+    shows_eps = [
+        _episodes_for_config(
+            c, backend, unwatched_only=unwatched_only and not slots_mode,
+        )
+        for c in relevant
+    ]
     show_order = [c.id_for(backend) for c in relevant if c.id_for(backend)]
     weights = [c.weight for c in relevant]
     composed = rotation.compose(
         shows_eps, mode=sort_mode, show_order=show_order,
         weights=weights, block_size=block_size, shuffle_seed=shuffle_seed,
+        slot_count=slot_count,
     )
+    if slots_mode and unwatched_only:
+        composed = [e for e in composed if getattr(e, "view_count", 0) == 0]
     out: list[dict] = []
     for ep in composed[:limit]:
         out.append({
@@ -701,6 +727,7 @@ class PlaylistView:
     auto_sync: bool = True
     # v1.3.0 — advanced sequencing
     block_size: int = 1
+    slot_count: int = 4
     shuffle_seed: int | None = None
     # v1.4.0 — dynamic genre playlists
     playlist_type: str = "manual"  # 'manual' | 'genre'
@@ -749,6 +776,7 @@ def create_managed_playlist(
     block_size: int = 1,
     shuffle_seed: int | None = None,
     pruning_enabled: int = 1,
+    slot_count: int = 4,
 ) -> int:
     if not configs:
         raise ValueError("Need at least one show to create a playlist")
@@ -763,6 +791,7 @@ def create_managed_playlist(
         shuffle_seed = _random.randint(1, 2**31 - 1)
 
     block_size = max(1, int(block_size))
+    slot_count = max(1, int(slot_count))
 
     target_backends = parse_backend_set(backend)
 
@@ -783,13 +812,22 @@ def create_managed_playlist(
                 # case (none of the picked shows existed here at all). Skip
                 # creation on this side; the row will have NULL for it.
                 continue
-            shows_eps = [_episodes_for_config(c, tb, unwatched_only=unwatched_only) for c in relevant]
+            slots_mode = sort_mode == "rotation_slots"
+            shows_eps = [
+                _episodes_for_config(
+                    c, tb, unwatched_only=unwatched_only and not slots_mode,
+                )
+                for c in relevant
+            ]
             show_order = [c.id_for(tb) for c in relevant]
             weights = [c.weight for c in relevant]
             composed = rotation.compose(
                 shows_eps, mode=sort_mode, show_order=show_order,
                 weights=weights, block_size=block_size, shuffle_seed=shuffle_seed,
+                slot_count=slot_count,
             )
+            if slots_mode and unwatched_only:
+                composed = [e for e in composed if getattr(e, "view_count", 0) == 0]
             if not composed:
                 continue
             new_id = _client_for(tb).create_playlist(name, [e.rating_key for e in composed])
@@ -823,6 +861,8 @@ def create_managed_playlist(
         db.set_emby_playlist_id(playlist_id, created_ids["emby"])
     if block_size != 1:
         db.set_block_size(playlist_id, block_size)
+    if slot_count != rotation.DEFAULT_SLOT_COUNT:
+        db.set_slot_count(playlist_id, slot_count)
     if shuffle_seed is not None:
         db.set_shuffle_seed(playlist_id, shuffle_seed)
 
@@ -1030,6 +1070,20 @@ def set_playlist_block_size(playlist_id: int, block_size: int) -> None:
         row, full_configs, block_size=new_size, op_label="block_size change"
     )
     log.info("Playlist '%s' block_size=%d", row["name"], new_size)
+
+
+def set_playlist_slot_count(playlist_id: int, slot_count: int) -> None:
+    """Update how many shows stay in the Rolling Slots rotation, then rebuild."""
+    row = db.get_playlist(playlist_id)
+    if not row:
+        raise ValueError(f"No managed playlist with id={playlist_id}")
+    new_count = max(1, int(slot_count))
+    db.set_slot_count(playlist_id, new_count)
+    full_configs = [_config_from_row(r) for r in db.list_shows(playlist_id)]
+    _rebuild_playlist_tails(
+        row, full_configs, slot_count=new_count, op_label="slot_count change"
+    )
+    log.info("Playlist '%s' slot_count=%d", row["name"], new_count)
 
 
 def reshuffle_playlist(playlist_id: int) -> None:
@@ -1276,6 +1330,7 @@ def create_genre_playlist(
     shuffle_seed: int | None = None,
     weights: dict[str, int] | None = None,
     pruning_enabled: int = 1,
+    slot_count: int = 4,
 ) -> int:
     """Create a playlist whose member shows are determined by a genre query
     rather than hand-picked. Future syncs re-query the backend and auto-add
@@ -1308,6 +1363,7 @@ def create_genre_playlist(
         block_size=block_size,
         shuffle_seed=shuffle_seed,
         pruning_enabled=pruning_enabled,
+        slot_count=slot_count,
     )
     # Mark the playlist as genre type + persist the filter.
     with db.connection() as conn:
@@ -3089,6 +3145,10 @@ def get_playlist_view(playlist_id: int) -> PlaylistView | None:
         unwatched_only=bool(row["unwatched_only"]),
         auto_sync=bool(row["auto_sync"]) if "auto_sync" in row.keys() else True,
         block_size=int(_row_get(row, "block_size", 1) or 1),
+        slot_count=max(1, int(
+            _row_get(row, "slot_count", rotation.DEFAULT_SLOT_COUNT)
+            or rotation.DEFAULT_SLOT_COUNT
+        )),
         shuffle_seed=_row_get(row, "shuffle_seed", None),
         playlist_type=_row_get(row, "playlist_type", "manual") or "manual",
         genre_filter=_row_get(row, "genre_filter", None),

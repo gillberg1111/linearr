@@ -14,6 +14,7 @@ Schema:
     created_at           TEXT
     sort_mode            TEXT     — see rotation.VALID_SORT_MODES
     block_size           INTEGER  — episodes per block in rotation_blocks (default 1)
+    slot_count           INTEGER  — active shows in rotation_slots (default 4)
     shuffle_seed         INTEGER  — seed for shuffle_chronological (nullable)
     unwatched_only       INTEGER  — 0/1
     auto_sync            INTEGER  — 0/1, per-playlist sync opt-out
@@ -50,7 +51,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Iterator
 
-from rotation import VALID_SORT_MODES
+from rotation import DEFAULT_SLOT_COUNT, VALID_SORT_MODES
 
 DB_PATH = os.environ.get("DB_PATH", "rotator.db")
 
@@ -538,6 +539,15 @@ def init_db() -> None:
         if "card_poster_file" not in managed_card_cols:
             conn.execute("ALTER TABLE managed_playlists ADD COLUMN card_poster_file TEXT")
 
+        # Rolling Slots (rotation_slots). Added after the backend-CHECK rebuild
+        # above so the copy into managed_playlists_new cannot drop it. Existing
+        # rows keep their sort_mode; the default is only read in the new mode.
+        if "slot_count" not in _columns(conn, "managed_playlists"):
+            conn.execute(
+                "ALTER TABLE managed_playlists ADD COLUMN slot_count "
+                f"INTEGER NOT NULL DEFAULT {int(DEFAULT_SLOT_COUNT)}"
+            )
+
 
 def create_playlist(
     name: str,
@@ -606,6 +616,14 @@ def set_block_size(playlist_id: int, block_size: int) -> None:
         conn.execute(
             "UPDATE managed_playlists SET block_size = ? WHERE id = ?",
             (max(1, int(block_size)), playlist_id),
+        )
+
+
+def set_slot_count(playlist_id: int, slot_count: int) -> None:
+    with connection() as conn:
+        conn.execute(
+            "UPDATE managed_playlists SET slot_count = ? WHERE id = ?",
+            (max(1, int(slot_count)), playlist_id),
         )
 
 

@@ -44,7 +44,7 @@ from media_client import (  # noqa: E402
     primary_backend,
     titles_match,
 )
-from rotation import VALID_SORT_MODES  # noqa: E402
+from rotation import DEFAULT_SLOT_COUNT, VALID_SORT_MODES  # noqa: E402
 from service import ShowConfig  # noqa: E402
 import webhooks as _webhooks  # noqa: E402
 
@@ -828,6 +828,7 @@ def create_app() -> Flask:
             unwatched_only = view.unwatched_only
             preview_backend = primary_backend(view.backend)
             block_size = view.block_size
+            slot_count = view.slot_count
             shuffle_seed = view.shuffle_seed
             existing_rows = db.list_shows(playlist_id)
             existing_configs = [service._config_from_row(r) for r in existing_rows]
@@ -843,6 +844,10 @@ def create_app() -> Flask:
                 block_size = max(1, int(request.form.get("block_size", "1") or "1"))
             except ValueError:
                 block_size = 1
+            try:
+                slot_count = max(1, int(request.form.get("slot_count", "") or DEFAULT_SLOT_COUNT))
+            except ValueError:
+                slot_count = DEFAULT_SLOT_COUNT
             # Preview uses a stable seed during a single editing session so
             # the user doesn't see a fresh random order on every keystroke.
             shuffle_seed = 12345 if sort_mode == "shuffle_chronological" else None
@@ -857,6 +862,7 @@ def create_app() -> Flask:
                 backend=preview_backend,
                 block_size=block_size,
                 shuffle_seed=shuffle_seed,
+                slot_count=slot_count,
             )
         except Exception:
             log.exception("api_preview failed")
@@ -963,6 +969,10 @@ def create_app() -> Flask:
             block_size = max(1, int(request.form.get("block_size", "1") or "1"))
         except ValueError:
             block_size = 1
+        try:
+            slot_count = max(1, int(request.form.get("slot_count", "") or DEFAULT_SLOT_COUNT))
+        except ValueError:
+            slot_count = DEFAULT_SLOT_COUNT
         unwatched_only = bool(request.form.get("unwatched_only"))
         auto_sync = bool(request.form.get("auto_sync")) if "shows" in request.form else True
         pruning_enabled = max(0, min(1, int(request.form.get("pruning_enabled", "1") or "1")))
@@ -991,6 +1001,7 @@ def create_app() -> Flask:
                     auto_sync=auto_sync,
                     backend=backend_choice,
                     block_size=block_size,
+                    slot_count=slot_count,
                     pruning_enabled=pruning_enabled,
                 )
             except Exception as e:
@@ -1008,6 +1019,7 @@ def create_app() -> Flask:
                     name=name,
                     sort_mode=sort_mode,
                     block_size=block_size,
+                    slot_count=slot_count,
                     unwatched_only=unwatched_only,
                     auto_sync=auto_sync,
                     backend=backend_choice,
@@ -1022,7 +1034,7 @@ def create_app() -> Flask:
         try:
             preview = service.preview_playlist(
                 configs, limit=2000, sort_mode=sort_mode, unwatched_only=unwatched_only,
-                backend=primary_be, block_size=block_size,
+                backend=primary_be, block_size=block_size, slot_count=slot_count,
                 shuffle_seed=12345 if sort_mode == "shuffle_chronological" else None,
             )
         except Exception:
@@ -1040,6 +1052,7 @@ def create_app() -> Flask:
             name=name,
             sort_mode=sort_mode,
             block_size=block_size,
+            slot_count=slot_count,
             unwatched_only=unwatched_only,
             auto_sync=auto_sync,
             backend=backend_choice,
@@ -1239,6 +1252,7 @@ def create_app() -> Flask:
                 unwatched_only=view.unwatched_only,
                 backend=primary_be,
                 block_size=view.block_size,
+                slot_count=view.slot_count,
                 shuffle_seed=view.shuffle_seed,
             )
         except Exception:
@@ -1258,6 +1272,7 @@ def create_app() -> Flask:
             playlist_id=playlist_id,
             sort_mode=view.sort_mode,
             block_size=view.block_size,
+            slot_count=view.slot_count,
             unwatched_only=view.unwatched_only,
             auto_sync=view.auto_sync,
             backend=view.backend,
@@ -1284,6 +1299,7 @@ def create_app() -> Flask:
         "rotation_weighted": "Weighted Rotation",
         "rotation_blocks": "Block Scheduling",
         "air_date": "Air Date",
+        "rotation_slots": "Rolling Slots",
         "shuffle_chronological": "Shuffle",
     }
 
@@ -1310,6 +1326,19 @@ def create_app() -> Flask:
             lambda: service.set_playlist_block_size(playlist_id, size),
             ok_msg=f"Block size set to {size}.",
             fail_label="Block size change",
+        )
+
+    @app.route("/playlist/<int:playlist_id>/slot_count", methods=["POST"])
+    def change_slot_count(playlist_id: int):
+        try:
+            count = max(1, int(request.form.get("slot_count", str(DEFAULT_SLOT_COUNT))))
+        except ValueError:
+            abort(400)
+        return _playlist_action(
+            playlist_id,
+            lambda: service.set_playlist_slot_count(playlist_id, count),
+            ok_msg=f"Rolling Slots set to {count} show{'s' if count != 1 else ''}.",
+            fail_label="Slot count change",
         )
 
     @app.route("/playlist/<int:playlist_id>/reshuffle", methods=["POST"])
@@ -1361,6 +1390,10 @@ def create_app() -> Flask:
             block_size = max(1, int(request.form.get("block_size", "1") or "1"))
         except ValueError:
             block_size = 1
+        try:
+            slot_count = max(1, int(request.form.get("slot_count", "") or DEFAULT_SLOT_COUNT))
+        except ValueError:
+            slot_count = DEFAULT_SLOT_COUNT
         unwatched_only = bool(request.form.get("unwatched_only"))
         auto_sync = bool(request.form.get("auto_sync")) if request.method == "POST" else True
         rule_mode = (request.form.get("rule_mode") or "genre").strip()
@@ -1459,6 +1492,7 @@ def create_app() -> Flask:
                                 auto_sync=auto_sync,
                                 backend=backend_choice,
                                 block_size=block_size,
+                                slot_count=slot_count,
                             )
                             # Mark as genre type + persist rules.
                             with db.connection() as conn:
@@ -1485,6 +1519,7 @@ def create_app() -> Flask:
                         auto_sync=auto_sync,
                         backend=backend_choice,
                         block_size=block_size,
+                        slot_count=slot_count,
                         weights=weights_from_form or None,
                     )
                 except Exception as e:
@@ -1507,6 +1542,7 @@ def create_app() -> Flask:
             prev_genres=genres_raw,
             prev_sort_mode=sort_mode,
             prev_block_size=block_size,
+            prev_slot_count=slot_count,
             prev_unwatched=unwatched_only,
             prev_auto_sync=auto_sync,
             prev_rule_mode=rule_mode,
@@ -2492,6 +2528,7 @@ def create_app() -> Flask:
             "id":            view.id,
             "name":          view.name,
             "sort_mode":     view.sort_mode,
+            "slot_count":    view.slot_count,
             "backend":       view.backend,
             "playlist_type": view.playlist_type,
             "auto_sync":     bool(view.auto_sync),
