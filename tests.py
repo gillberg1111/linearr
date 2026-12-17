@@ -5813,7 +5813,7 @@ def test_pin_form_validation_and_route():
         ])
         _svc._clients_for_playlist = lambda row: []
 
-        def _fake_eps(c, be, unwatched_only=False):
+        def _fake_eps(c, be, unwatched_only=False, **_kwargs):
             n = {"A": 4, "B": 1}.get(c.rating_key, 0)
             return [PlaylistItem(f"{c.rating_key}-{i}", c.rating_key, 1, i) for i in range(n)]
 
@@ -5958,6 +5958,163 @@ def test_rebuild_tail_on_pinned_uses_full_history():
     # Full plan: A1 B1 A2 A3 C1, drop watched A1 A2. Tail is B1 A3 C1.
     check("pinned sync: tail follows the pinned plan",
           fake.added == ["B-1", "A-3", "C-1"], f"got {getattr(fake, 'added', None)}")
+
+
+def test_ensure_pins_keeps_orders_held_by_excluded_shows():
+    """Excluding a show must not renumber the shows that stay.
+
+    C, B, A were saved as orders 0, 5, 10. Excluding B and running ensure
+    leaves those numbers alone, so re-including B restores C, B, A.
+    """
+    import os, tempfile
+    import db as _db_mod
+    import service as _svc
+    orig = _db_mod.DB_PATH
+    tmp = tempfile.mktemp(suffix=".db")
+    orig_clients = _svc._clients_for_playlist
+    try:
+        _db_mod.DB_PATH = tmp
+        _db_mod.init_db()
+        pid = _db_mod.create_playlist("Pins", sort_mode="pinned_slots")
+        _db_mod.set_slot_count(pid, 1)
+        _db_mod.add_shows(pid, [
+            {"rating_key": "C", "title": "C", "pin_slot": 1, "pin_order": 0},
+            {"rating_key": "B", "title": "B", "pin_slot": 1, "pin_order": 5},
+            {"rating_key": "A", "title": "A", "pin_slot": 1, "pin_order": 10},
+        ])
+        _db_mod.set_show_excluded(pid, "B", True)
+        changed = _svc.ensure_pin_assignments(
+            pid, episode_counts={"A": 3, "C": 3, "B": 3},
+        )
+        check("ensure: excluding a show does not rewrite the others", changed == 0)
+        check("ensure: A keeps order 10", _db_mod.get_show(pid, "A")["pin_order"] == 10)
+        check("ensure: C keeps order 0", _db_mod.get_show(pid, "C")["pin_order"] == 0)
+        check("ensure: excluded B keeps order 5", _db_mod.get_show(pid, "B")["pin_order"] == 5)
+        _db_mod.set_show_excluded(pid, "B", False)
+        order = [
+            (s["pin_order"], s["show_rating_key"])
+            for s in _db_mod.list_shows(pid)
+            if not s["is_excluded"] and s["pin_slot"] == 1
+        ]
+        order.sort()
+        check("ensure: re-including B restores C, B, A",
+              [k for _o, k in order] == ["C", "B", "A"], f"got {order}")
+        # A no-op save from the editor sends dense orders. Stored gaps stay.
+        _svc._clients_for_playlist = lambda row: []
+        _svc.save_pinned_slots(
+            pid, {"C": (1, 0), "B": (1, 1), "A": (1, 2)}, slot_count=1,
+            episode_counts={"A": 3, "B": 3, "C": 3},
+        )
+        check("save: unchanged relative order keeps the stored gaps",
+              _db_mod.get_show(pid, "B")["pin_order"] == 5
+              and _db_mod.get_show(pid, "A")["pin_order"] == 10)
+    finally:
+        _svc._clients_for_playlist = orig_clients
+        _db_mod.DB_PATH = orig
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def test_pin_show_dicts_subtract_excluded_episodes():
+    import app as _app
+    from service import ShowConfig
+
+    class _Season:
+        def __init__(self, index, episode_count):
+            self.index = index
+            self.episode_count = episode_count
+
+    cfg = ShowConfig(
+        rating_key="s", title="Show", plex_rating_key="s",
+        end_season=1,
+        excluded_episodes={(1, 1), (1, 2), (2, 1)},
+    )
+    meta = {"s": {"seasons": [_Season(1, 10)], "_show_title": "Show"}}
+    rows = _app._pin_show_dicts(["s"], meta, {"s": cfg})
+    check("pin editor: excluded episodes are not counted in the slot length",
+          rows[0]["episodes"] == 8, f"got {rows[0]['episodes']}")
+
+
+def test_failed_episode_lookup_is_not_a_zero_count():
+    """Jellyfin/Emby return [] on HTTP failure. strict=True must raise instead."""
+    from jellyfin_client import JellyfinClient
+    from emby_client import EmbyClient
+
+    class _Resp:
+        ok = False
+        status_code = 404
+
+        def json(self):
+            raise ValueError("no body")
+
+    for cls, label in ((JellyfinClient, "jellyfin"), (EmbyClient, "emby")):
+        client = cls.__new__(cls)
+        client._ensure_authenticated = lambda: None
+        client._user_id_cache = "user"
+        if not isinstance(getattr(type(client), "_user_id", None), property):
+            client._user_id = "user"
+        client._request = lambda *args, **kwargs: _Resp()
+        check(f"{label}: failed lookup stays empty for playlist builds",
+              client.episodes_for_show("show-1") == [])
+        raised = False
+        try:
+            client.episodes_for_show("show-1", strict=True)
+        except RuntimeError:
+            raised = True
+        check(f"{label}: strict lookup raises on HTTP failure", raised)
+
+    import service as _svc
+    cfg = _svc.ShowConfig(rating_key="s", plex_rating_key="1", title="S")
+    orig = _svc._episodes_for_config
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("down")
+
+    _svc._episodes_for_config = _boom
+    try:
+        counted = _svc._episode_count_for_config(cfg, ["plex"])
+    finally:
+        _svc._episodes_for_config = orig
+    check("pin count: a raised lookup is unknown, not zero", counted is None)
+
+
+def test_playlist_list_does_not_fetch_pin_episode_counts():
+    import os, tempfile
+    import db as _db_mod
+    import service as _svc
+    orig = _db_mod.DB_PATH
+    tmp = tempfile.mktemp(suffix=".db")
+    calls = []
+    orig_count = _svc._episode_count_for_config
+    try:
+        _db_mod.DB_PATH = tmp
+        _db_mod.init_db()
+        pid = _db_mod.create_playlist("Pins", sort_mode="pinned_slots")
+        _db_mod.add_shows(pid, [{"rating_key": "A", "title": "A", "pin_slot": 1, "pin_order": 0}])
+
+        def _counting(cfg, backends):
+            calls.append(cfg.rating_key)
+            return 4
+
+        _svc._episode_count_for_config = _counting
+        view = _svc.get_playlist_view(pid)
+        check("pin counts: list view does not fetch episodes", calls == [], f"got {calls}")
+        check("pin counts: list view leaves the total unset",
+              view is not None and view.shows[0]["episode_count"] == 0)
+        calls.clear()
+        detailed = _svc.get_playlist_view(pid, with_pin_counts=True)
+        check("pin counts: the editor view fetches one total",
+              calls == ["A"] and detailed.shows[0]["episode_count"] == 4,
+              f"got {calls} {None if detailed is None else detailed.shows[0]['episode_count']}")
+    finally:
+        _svc._episode_count_for_config = orig_count
+        _db_mod.DB_PATH = orig
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
 
 
 def main() -> int:

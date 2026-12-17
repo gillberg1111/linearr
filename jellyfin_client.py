@@ -523,6 +523,8 @@ class JellyfinClient(MediaClient):
         start_season: int = 1,
         end_season: int | None = None,
         include_specials: bool = False,
+        *,
+        strict: bool = False,
     ) -> list[EpisodeRef]:
         # Ensure _user_id is populated before constructing params.
         self._ensure_authenticated()
@@ -533,10 +535,20 @@ class JellyfinClient(MediaClient):
             "enableUserData": "true",
         })
         if not resp.ok:
+            # Callers that build a playlist treat a failure as "no episodes"
+            # so one bad show doesn't abort the sync. Callers that persist a
+            # decision from the count (Pinned Slots) pass strict=True so a
+            # 404 is not stored as a real length of zero.
+            if strict:
+                raise RuntimeError(
+                    f"Jellyfin episodes for {rating_key} failed: HTTP {resp.status_code}"
+                )
             return []
         try:
             raw = resp.json().get("Items") or []
         except Exception:
+            if strict:
+                raise
             return []
 
         # Show name comes from any episode (or we'd have to GET /Items/{id}).

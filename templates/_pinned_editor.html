@@ -153,7 +153,7 @@
     });
   }
 
-  function refresh() {
+  function refresh(notify) {
     var cols = columns();
     var totals = cols.map(columnTotal);
     var max = Math.max.apply(null, totals.concat([1]));
@@ -221,6 +221,9 @@
         if (sel) sel.value = String(si + 1);
       });
     });
+    if (notify) {
+      editor.dispatchEvent(new CustomEvent('pin-layout-changed', { bubbles: true }));
+    }
   }
 
   function addColumn() {
@@ -271,10 +274,10 @@
     if (!card || !card.parentElement) return;
     if (btn.dataset.pinMoveDir === 'up' && card.previousElementSibling) {
       card.parentElement.insertBefore(card, card.previousElementSibling);
-      refresh();
+      refresh(true);
     } else if (btn.dataset.pinMoveDir === 'down' && card.nextElementSibling) {
       card.parentElement.insertBefore(card.nextElementSibling, card);
-      refresh();
+      refresh(true);
     }
   });
 
@@ -286,7 +289,7 @@
       if (!card || dest < 0 || dest >= cols.length) return;
       var list = cols[dest].querySelector('.pin-cards');
       if (list) list.appendChild(card);
-      refresh();
+      refresh(true);
       return;
     }
     if (e.target.matches('[data-pin-count]')) applyCount(e.target.value);
@@ -322,6 +325,23 @@
       if (end !== null && !isNaN(end) && season.index > end) return;
       n += season.episodes || 0;
     });
+    var excludeInput = document.querySelector('input[name="exclude_' + key + '"]');
+    if (excludeInput && excludeInput.value) {
+      excludeInput.value.split(',').forEach(function (tok) {
+        var parts = tok.trim().split(':');
+        if (parts.length !== 2) return;
+        var seasonN = parseInt(parts[0], 10);
+        if (isNaN(seasonN)) return;
+        if (seasonN === 0) {
+          if (specialsEl && specialsEl.checked) n -= 1;
+          return;
+        }
+        if (seasonN < start) return;
+        if (end !== null && !isNaN(end) && seasonN > end) return;
+        n -= 1;
+      });
+    }
+    n = Math.max(0, n);
     card.dataset.episodes = String(n);
     var label = card.querySelector('[data-pin-eps]');
     if (label) label.textContent = n + (n === 1 ? ' ep' : ' eps');
@@ -330,7 +350,7 @@
   document.addEventListener('change', function (e) {
     var t = e.target;
     if (!t.name) return;
-    if (t.name.indexOf('start_') !== 0 && t.name.indexOf('end_') !== 0 && t.name.indexOf('specials_') !== 0) return;
+    if (t.name.indexOf('start_') !== 0 && t.name.indexOf('end_') !== 0 && t.name.indexOf('specials_') !== 0 && t.name.indexOf('exclude_') !== 0) return;
     editor.querySelectorAll('.pin-card').forEach(recountCard);
     refresh();
   });

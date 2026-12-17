@@ -530,6 +530,8 @@ class EmbyClient(MediaClient):
         start_season: int = 1,
         end_season: int | None = None,
         include_specials: bool = False,
+        *,
+        strict: bool = False,
     ) -> list[EpisodeRef]:
         # Ensure _user_id is populated before constructing params.
         self._ensure_authenticated()
@@ -540,10 +542,18 @@ class EmbyClient(MediaClient):
             "enableUserData": "true",
         })
         if not resp.ok:
+            # Same contract as Jellyfin: a failed lookup is [] for playlist
+            # builds, and an error for callers that would persist the count.
+            if strict:
+                raise RuntimeError(
+                    f"Emby episodes for {rating_key} failed: HTTP {resp.status_code}"
+                )
             return []
         try:
             raw = resp.json().get("Items") or []
         except Exception:
+            if strict:
+                raise
             return []
 
         # Show name comes from any episode (or we'd have to GET /Items/{id}).

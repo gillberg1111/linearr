@@ -535,6 +535,18 @@ def _pin_show_dicts(show_keys, meta, configs) -> list[dict]:
             if end is not None and idx > end:
                 continue
             total += eps
+        excluded = cfg.excluded_episodes if cfg else set()
+        for season_n, _episode_n in excluded:
+            if season_n == 0:
+                if include_specials:
+                    total -= 1
+                continue
+            if season_n < start:
+                continue
+            if end is not None and season_n > end:
+                continue
+            total -= 1
+        total = max(0, total)
         title = entry.get("_show_title") or (cfg.title if cfg and cfg.title else rk)
         out.append({
             "key": rk,
@@ -1174,7 +1186,7 @@ def create_app() -> Flask:
     # ------------------------------------------------------------------ #
     @app.route("/playlist/<int:playlist_id>")
     def view_playlist(playlist_id: int):
-        view = service.get_playlist_view(playlist_id)
+        view = service.get_playlist_view(playlist_id, with_pin_counts=True)
         if not view:
             abort(404)
 

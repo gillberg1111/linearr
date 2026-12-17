@@ -581,6 +581,8 @@
       if (blockInput) blockInput.addEventListener('change', scheduleUpdate);
       const slotInput = document.getElementById('slotCountInput');
       if (slotInput) slotInput.addEventListener('change', scheduleUpdate);
+      const pinEditorEl = document.getElementById('pinEditor');
+      if (pinEditorEl) pinEditorEl.addEventListener('pin-layout-changed', scheduleUpdate);
       document.querySelectorAll('input[name^="weight_"]').forEach((el) => {
         el.addEventListener('change', scheduleUpdate);
       });
@@ -735,6 +737,7 @@
         const hidden = section.querySelector('.exclude-state');
         hidden.value = Array.from(excluded).sort().join(',');
         setSummary(section, excluded.size);
+        hidden.dispatchEvent(new Event('change', { bubbles: true }));
         scheduleUpdate();
       }
 
