@@ -3,6 +3,24 @@
 All notable changes to Linearr. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [3.10.0] - 2026-12-16
+
+### Added
+
+- **Rolling Slots**
+  ([#23](https://github.com/gillberg1111/linearr/issues/23), phase 1).
+  A new ordering mode, `rotation_slots`. Set how many shows stay in rotation
+  at once (slot count, default 4). The first N shows in the playlist's
+  existing order fill the slots; the rest wait in that same order. Playback
+  round-robins across the slots. When a show runs out of episodes, the next
+  waiting show takes that same slot, so the rotation keeps N shows going
+  instead of thinning down to whichever series is longest. Several shows
+  ending in one round fill the freed slots from left to right. When nothing
+  is waiting, the rotation shrinks. If the slot count is at least the number
+  of shows, the order matches Rotation. Existing playlists stay on their
+  current mode. The migration adds `managed_playlists.slot_count`
+  (`INTEGER NOT NULL DEFAULT 4`).
+
 ## [3.9.2] - 2026-11-03
 
 ### Fixed
