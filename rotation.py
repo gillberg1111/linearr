@@ -224,6 +224,199 @@ def interleave_slots(
         return out
 
 
+def _coerce_slot(slot) -> int | None:
+    """1-based slot number, or None when the value is missing or not an int."""
+    if slot is None or isinstance(slot, bool):
+        return None
+    try:
+        return int(slot)
+    except (TypeError, ValueError):
+        return None
+
+
+def _coerce_order(order) -> int:
+    """Within-slot order. Missing or junk sorts after any real order."""
+    if order is None or isinstance(order, bool):
+        return 10**9
+    try:
+        return int(order)
+    except (TypeError, ValueError):
+        return 10**9
+
+
+def place_pinned_shows(
+    episode_counts: list[int],
+    assignments: list[tuple[int | None, int | None]] | None,
+    slot_count: int,
+) -> list[tuple[int, int]]:
+    """Seat every show in a slot. Returns (slot, order) per show.
+
+    `slot` is 1-based. `order` is 0-based within that slot.
+
+    A show keeps its slot when that slot is inside 1..slot_count. Shows in
+    the same slot keep their relative order (`order`, then input order).
+    Shows with no slot, or a slot outside 1..slot_count, are appended to the
+    shortest slot by episode count. Ties go to the lowest slot number.
+    Newcomers are considered in input order, and each one updates the totals
+    before the next is placed.
+    """
+    n = len(episode_counts)
+    n_slots = max(1, int(slot_count))
+    if assignments is None:
+        raw: list[tuple[int | None, int | None]] = [(None, None)] * n
+    else:
+        raw = list(assignments[:n])
+        if len(raw) < n:
+            raw.extend((None, None) for _ in range(n - len(raw)))
+
+    buckets: list[list[tuple[int, int]]] = [[] for _ in range(n_slots)]
+    seated = [False] * n
+    for i, (slot, order) in enumerate(raw):
+        slot_n = _coerce_slot(slot)
+        if slot_n is None or slot_n < 1 or slot_n > n_slots:
+            continue
+        buckets[slot_n - 1].append((_coerce_order(order), i))
+        seated[i] = True
+    for bucket in buckets:
+        bucket.sort()
+
+    def _count(i: int) -> int:
+        try:
+            return max(0, int(episode_counts[i] or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    totals = [0] * n_slots
+    placed: list[tuple[int, int] | None] = [None] * n
+    for si, bucket in enumerate(buckets):
+        for dense, (_order, show_i) in enumerate(bucket):
+            placed[show_i] = (si + 1, dense)
+            totals[si] += _count(show_i)
+
+    for i in range(n):
+        if seated[i]:
+            continue
+        si = min(range(n_slots), key=lambda s: (totals[s], s))
+        order = sum(1 for p in placed if p is not None and p[0] == si + 1)
+        placed[i] = (si + 1, order)
+        totals[si] += _count(i)
+
+    return [p if p is not None else (1, i) for i, p in enumerate(placed)]
+
+
+def resolve_pin_assignments(
+    episode_counts: list[int | None],
+    assignments: list[tuple[int | None, int | None]] | None,
+    slot_count: int,
+) -> list[tuple[int | None, int | None]]:
+    """Seat shows that can be seated, and leave the rest unassigned.
+
+    A count of None means the episode total is unknown. An unknown show that
+    also lacks a slot inside 1..slot_count stays (None, None) so a later sync
+    can place it once the length is known. Unknown shows do not change which
+    slot a newcomer lands in. A known count of 0 is real: the show is seated
+    so a later episode has a slot waiting.
+    """
+    n = len(episode_counts)
+    n_slots = max(1, int(slot_count))
+    if assignments is None:
+        raw: list[tuple[int | None, int | None]] = [(None, None)] * n
+    else:
+        raw = list(assignments[:n])
+        if len(raw) < n:
+            raw.extend((None, None) for _ in range(n - len(raw)))
+
+    include: list[int] = []
+    for i, count in enumerate(episode_counts):
+        slot_n = _coerce_slot(raw[i][0])
+        valid = slot_n is not None and 1 <= slot_n <= n_slots
+        if count is None and not valid:
+            continue
+        include.append(i)
+
+    if not include:
+        return [(None, None)] * n
+
+    sub_counts = [0 if episode_counts[i] is None else max(0, int(episode_counts[i] or 0))
+                  for i in include]
+    sub_assign = [raw[i] for i in include]
+    placed_sub = place_pinned_shows(sub_counts, sub_assign, n_slots)
+    out: list[tuple[int | None, int | None]] = [(None, None)] * n
+    for i, placed in zip(include, placed_sub):
+        out[i] = placed
+    return out
+
+
+def group_pinned_shows(shows: list[dict], slot_count: int) -> list[list[dict]]:
+    """Group editor rows into slots, placing anyone without a valid slot.
+
+    Each row is a dict with `episodes`, `slot`, and `order`. The same dict
+    objects come back, ordered within each slot. Empty slots are empty lists
+    so the editor can still draw them.
+    """
+    n_slots = max(1, int(slot_count))
+    counts = []
+    assignments = []
+    for show in shows:
+        try:
+            counts.append(max(0, int(show.get("episodes") or 0)))
+        except (TypeError, ValueError):
+            counts.append(0)
+        assignments.append((show.get("slot"), show.get("order")))
+    placed = place_pinned_shows(counts, assignments, n_slots)
+    buckets: list[list[tuple[int, dict]]] = [[] for _ in range(n_slots)]
+    for show, (slot, order) in zip(shows, placed):
+        buckets[slot - 1].append((order, show))
+    return [[show for _order, show in sorted(bucket)] for bucket in buckets]
+
+
+def interleave_pinned(
+    shows_episodes: list[list[_Ep]],
+    slot_count: int = DEFAULT_SLOT_COUNT,
+    assignments: list[tuple[int | None, int | None]] | None = None,
+) -> list[_Ep]:
+    """Round-robin across slots. Each slot plays its shows back to back.
+
+    Shows in a slot form one queue: every episode of the first show, then
+    every episode of the next show, and so on. Each round takes one episode
+    from each slot that still has one. An empty slot, or a slot whose shows
+    have all finished, is skipped. With one show per slot and a slot count
+    equal to the number of shows, this is plain round-robin.
+
+    Assignments outside 1..slot_count, and shows with no assignment, are
+    placed into the shortest slot (fewest episodes, lowest slot number
+    wins a tie) before the queues are built.
+    """
+    if not shows_episodes:
+        return []
+    n_slots = max(1, int(slot_count))
+    placed = place_pinned_shows(
+        [len(eps) for eps in shows_episodes], assignments, n_slots,
+    )
+    members: list[list[tuple[int, int]]] = [[] for _ in range(n_slots)]
+    for i, (slot, order) in enumerate(placed):
+        members[slot - 1].append((order, i))
+    queues: list[list[_Ep]] = []
+    for group in members:
+        group.sort()
+        queue: list[_Ep] = []
+        for _order, i in group:
+            queue.extend(shows_episodes[i])
+        queues.append(queue)
+
+    cursors = [0] * n_slots
+    out: list[_Ep] = []
+    while True:
+        progressed = False
+        for si, queue in enumerate(queues):
+            if cursors[si] < len(queue):
+                out.append(queue[cursors[si]])
+                cursors[si] += 1
+                progressed = True
+        if not progressed:
+            return out
+
+
 def shuffle_chronological(
     shows_episodes: list[list[_Ep]],
     seed: int | None = None,
@@ -319,12 +512,14 @@ def compose(
     shuffle_seed: int | None = None,
     crossover_map: dict[tuple[str, int, int], tuple[int, int]] | None = None,
     slot_count: int = DEFAULT_SLOT_COUNT,
+    pin_assignments: list[tuple[int | None, int | None]] | None = None,
 ) -> list[_Ep]:
     """Pick a compose strategy by mode name.
 
     Modes:
       - 'rotation'              → interleave (round-robin)
       - 'rotation_slots'        → interleave_slots(slot_count=...)
+      - 'pinned_slots'          → interleave_pinned(slot_count, pin_assignments)
       - 'rotation_weighted'     → interleave_weighted(weights=...)
       - 'rotation_blocks'       → interleave_blocks(block_size=...)
       - 'air_date'              → air_date_sequence(show_order=...)
@@ -338,6 +533,8 @@ def compose(
         return interleave_blocks(shows_episodes, block_size)
     if mode == "rotation_slots":
         return interleave_slots(shows_episodes, slot_count)
+    if mode == "pinned_slots":
+        return interleave_pinned(shows_episodes, slot_count, pin_assignments)
     if mode == "shuffle_chronological":
         return shuffle_chronological(shows_episodes, shuffle_seed)
     return interleave(shows_episodes)
@@ -347,11 +544,16 @@ def compose(
 VALID_SORT_MODES = (
     "rotation",
     "rotation_slots",
+    "pinned_slots",
     "rotation_weighted",
     "rotation_blocks",
     "air_date",
     "shuffle_chronological",
 )
+
+# These modes build the full run (watched episodes included) and then drop
+# what has already played, so a sync cannot reshuffle slot positions.
+FULL_HISTORY_MODES = ("rotation_slots", "pinned_slots")
 
 
 # --------------------------------------------------------------------------- #
@@ -379,6 +581,7 @@ def rebuild_tail(
     shuffle_seed: int | None = None,
     crossover_map: dict[tuple[str, int, int], tuple[int, int]] | None = None,
     slot_count: int = DEFAULT_SLOT_COUNT,
+    pin_assignments: list[tuple[int | None, int | None]] | None = None,
     unwatched_tail: bool = False,
 ) -> list[_Ep]:
     """Compute the new "future" portion of a playlist.
@@ -388,12 +591,15 @@ def rebuild_tail(
         from each show's remainder list, then interleave the remainders with
         the appropriate algorithm. Preserves each show's position in the
         rotation when one of its episodes has already played.
-      - rotation_slots: compose the FULL sequence (watched episodes included,
-        so a finished show stays in its slot until its real last episode),
-        then drop kept items. Re-dealing only the leftovers would promote
-        waiting shows too early and scramble slot positions on every sync.
-        `unwatched_tail` also drops any episode with view_count > 0, for
-        playlists that should not put already-watched episodes back.
+      - rotation_slots / pinned_slots: compose the FULL sequence (watched
+        episodes included, so a finished show stays in its slot until its
+        real last episode), then drop kept items. Re-dealing only the
+        leftovers would promote waiting shows too early and scramble slot
+        positions on every sync. `unwatched_tail` also drops any episode
+        with view_count > 0, for playlists that should not put already-watched
+        episodes back. Pinned slots use `pin_assignments` (parallel to the
+        show list): (slot, order) with slot 1-based. Missing or out-of-range
+        slots are filled by the shortest-slot rule inside the full sequence.
       - air_date / shuffle_chronological: compose the FULL canonical sequence
         using all input episodes, then drop kept ones. Preserves the
         sequence's original ordering for the unplayed tail.
@@ -411,8 +617,13 @@ def rebuild_tail(
             return e.rating_key in kept_movie_keys
         return (e.season, e.episode) in kept_by_show.get(e.show_rating_key, set())
 
-    if mode == "rotation_slots":
-        full = interleave_slots(shows_episodes_in_order, slot_count)
+    if mode in FULL_HISTORY_MODES:
+        if mode == "pinned_slots":
+            full = interleave_pinned(
+                shows_episodes_in_order, slot_count, pin_assignments,
+            )
+        else:
+            full = interleave_slots(shows_episodes_in_order, slot_count)
         tail = [e for e in full if not _is_kept(e)]
         if unwatched_tail:
             tail = [e for e in tail if getattr(e, "view_count", 0) == 0]
@@ -436,6 +647,7 @@ def rebuild_tail(
         shows_episodes_in_order, mode=mode, show_order=show_order,
         weights=weights, block_size=block_size, shuffle_seed=shuffle_seed,
         crossover_map=crossover_map, slot_count=slot_count,
+        pin_assignments=pin_assignments,
     )
     return [e for e in full if not _is_kept(e)]
 

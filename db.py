@@ -14,7 +14,7 @@ Schema:
     created_at           TEXT
     sort_mode            TEXT     — see rotation.VALID_SORT_MODES
     block_size           INTEGER  — episodes per block in rotation_blocks (default 1)
-    slot_count           INTEGER  — active shows in rotation_slots (default 4)
+    slot_count           INTEGER  — active shows in rotation_slots / pinned_slots (default 4)
     shuffle_seed         INTEGER  — seed for shuffle_chronological (nullable)
     unwatched_only       INTEGER  — 0/1
     auto_sync            INTEGER  — 0/1, per-playlist sync opt-out
@@ -28,6 +28,8 @@ Schema:
     show_thumb               TEXT     — cached thumb reference
     position                 INTEGER  — user-defined order in the rotation
     weight                   INTEGER  — per-show weight for rotation_weighted (default 1)
+    pin_slot                 INTEGER  — 1-based slot for pinned_slots (NULL until assigned)
+    pin_order                INTEGER  — order within pin_slot (NULL until assigned)
     start_season             INTEGER  — lowest season to include (default 1)
     end_season               INTEGER  — highest season to include (NULL = no cap)
     include_specials         INTEGER  — 0/1: include Season 0 in the rotation
@@ -548,6 +550,15 @@ def init_db() -> None:
                 f"INTEGER NOT NULL DEFAULT {int(DEFAULT_SLOT_COUNT)}"
             )
 
+        # Pinned Slots. Nullable so every existing show stays unassigned and
+        # every other sort mode ignores the columns. Re-running init_db is a
+        # no-op once the columns exist.
+        show_cols = _columns(conn, "playlist_shows")
+        if "pin_slot" not in show_cols:
+            conn.execute("ALTER TABLE playlist_shows ADD COLUMN pin_slot INTEGER")
+        if "pin_order" not in show_cols:
+            conn.execute("ALTER TABLE playlist_shows ADD COLUMN pin_order INTEGER")
+
 
 def create_playlist(
     name: str,
@@ -625,6 +636,29 @@ def set_slot_count(playlist_id: int, slot_count: int) -> None:
             "UPDATE managed_playlists SET slot_count = ? WHERE id = ?",
             (max(1, int(slot_count)), playlist_id),
         )
+
+
+def set_show_pins(
+    playlist_id: int,
+    pins: list[tuple[str, int | None, int | None]],
+) -> None:
+    """Set pin_slot and pin_order for each (show_rating_key, slot, order).
+
+    Slot is 1-based when set. None clears the assignment. Unknown show keys
+    update zero rows.
+    """
+    if not pins:
+        return
+    with connection() as conn:
+        for key, slot, order in pins:
+            slot_val = None if slot is None else int(slot)
+            order_val = None if order is None else int(order)
+            conn.execute(
+                """UPDATE playlist_shows
+                   SET pin_slot = ?, pin_order = ?
+                   WHERE playlist_id = ? AND show_rating_key = ?""",
+                (slot_val, order_val, playlist_id, key),
+            )
 
 
 def set_shuffle_seed(playlist_id: int, seed: int | None) -> None:
@@ -885,6 +919,10 @@ def add_shows(playlist_id: int, configs: list[dict]) -> None:
             else:
                 excl_str = ",".join(f"{int(s):d}:{int(e):d}" for s, e in sorted(excl_raw))
             weight_val = max(1, int(cfg.get("weight", 1) or 1))
+            raw_pin_slot = cfg.get("pin_slot")
+            raw_pin_order = cfg.get("pin_order")
+            pin_slot = None if raw_pin_slot is None else int(raw_pin_slot)
+            pin_order = None if raw_pin_order is None else int(raw_pin_order)
             conn.execute(
                 """INSERT OR IGNORE INTO playlist_shows
                    (playlist_id, show_rating_key, plex_show_item_id, jellyfin_show_item_id,
@@ -893,8 +931,8 @@ def add_shows(playlist_id: int, configs: list[dict]) -> None:
                     start_season, end_season, include_specials,
                     include_movies, movie_rating_keys, jellyfin_movie_item_ids,
                     emby_movie_item_ids,
-                    excluded_episode_keys)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    excluded_episode_keys, pin_slot, pin_order)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     playlist_id,
                     cfg["rating_key"],
@@ -913,6 +951,8 @@ def add_shows(playlist_id: int, configs: list[dict]) -> None:
                     jf_movie_keys_str,
                     emby_movie_keys_str,
                     excl_str,
+                    pin_slot,
+                    pin_order,
                 ),
             )
             next_pos += 1

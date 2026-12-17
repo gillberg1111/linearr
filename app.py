@@ -44,6 +44,7 @@ from media_client import (  # noqa: E402
     primary_backend,
     titles_match,
 )
+import rotation  # noqa: E402
 from rotation import DEFAULT_SLOT_COUNT, VALID_SORT_MODES  # noqa: E402
 from service import ShowConfig  # noqa: E402
 import webhooks as _webhooks  # noqa: E402
@@ -439,9 +440,112 @@ def _parse_configs_from_form(
                 emby_movie_rating_keys=[k for k in selected_emby_movies if k],
                 excluded_episodes=excluded,
                 weight=weight_i,
+                pin_slot=_optional_int(form.get(f"pin_slot_{rk}")),
+                pin_order=_optional_int(form.get(f"pin_order_{rk}")),
             )
         )
     return configs
+
+
+def _optional_int(raw) -> int | None:
+    """Form field to int. Blank or non-numeric is treated as unset."""
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        return None
+
+
+def _parse_pin_form(form) -> tuple[int | None, dict[str, tuple[int, int]]]:
+    """Read the Pinned Slots editor.
+
+    Raises ValueError on a non-numeric slot count, slot, or order, on a
+    slot below 1, or on a negative order. A slot count below 1 is clamped
+    to 1, matching the Rolling Slots control. A slot above the count is
+    kept here and folded into a remaining slot by the service.
+    """
+    raw_count = form.get("slot_count")
+    slot_count = None
+    if raw_count not in (None, ""):
+        try:
+            slot_count = int(str(raw_count).strip())
+        except ValueError:
+            raise ValueError("Slot count must be a whole number") from None
+        if slot_count < 1:
+            slot_count = 1
+    assignments: dict[str, tuple[int, int]] = {}
+    for key in form.keys():
+        if not str(key).startswith("pin_slot_"):
+            continue
+        show = str(key)[len("pin_slot_"):]
+        if not show:
+            continue
+        raw_slot = form.get(key)
+        if raw_slot in (None, ""):
+            continue
+        try:
+            slot = int(str(raw_slot).strip())
+        except ValueError:
+            raise ValueError("Each show's slot must be a whole number") from None
+        if slot < 1:
+            raise ValueError("Slots are numbered from 1")
+        raw_order = form.get(f"pin_order_{show}")
+        if raw_order in (None, ""):
+            order = 0
+        else:
+            try:
+                order = int(str(raw_order).strip())
+            except ValueError:
+                raise ValueError("Order within a slot must be a whole number") from None
+            if order < 0:
+                raise ValueError("Order within a slot cannot be negative")
+        assignments[show] = (slot, order)
+    return slot_count, assignments
+
+
+def _pin_show_dicts(show_keys, meta, configs) -> list[dict]:
+    """Rows for the create/add slot editor, with episode totals from the
+    season metadata already loaded for the configure page."""
+    out: list[dict] = []
+    meta = meta or {}
+    configs = configs or {}
+    for rk in show_keys:
+        cfg = configs.get(rk)
+        entry = meta.get(rk) or {}
+        seasons = entry.get("seasons") or []
+        start = (cfg.start_season if cfg else None) or 1
+        end = cfg.end_season if cfg else None
+        include_specials = bool(cfg.include_specials) if cfg else False
+        total = 0
+        season_payload = []
+        for season in seasons:
+            idx = int(season.index)
+            eps = int(getattr(season, "episode_count", 0) or 0)
+            season_payload.append({"index": idx, "episodes": eps})
+            if idx == 0:
+                if include_specials:
+                    total += eps
+                continue
+            if idx < start:
+                continue
+            if end is not None and idx > end:
+                continue
+            total += eps
+        title = entry.get("_show_title") or (cfg.title if cfg and cfg.title else rk)
+        out.append({
+            "key": rk,
+            "title": title,
+            "episodes": total,
+            "slot": cfg.pin_slot if cfg else None,
+            "order": cfg.pin_order if cfg else None,
+            "seasons": season_payload,
+            "thumb": cfg.thumb if cfg else None,
+        })
+    return out
 
 
 def _missing_side_shows(
@@ -622,6 +726,9 @@ def create_app() -> Flask:
             "APP_VERSION": __version__,
             "AUTH_ENABLED": auth.auth_enabled(),
         }
+
+    app.jinja_env.globals["group_pinned_shows"] = rotation.group_pinned_shows
+    app.jinja_env.globals["pin_show_dicts"] = _pin_show_dicts
 
     # ------------------------------------------------------------------ #
     # Cross-site write protection (v3.5.0). Browsers attach Origin/Referer
@@ -1300,6 +1407,7 @@ def create_app() -> Flask:
         "rotation_blocks": "Block Scheduling",
         "air_date": "Air Date",
         "rotation_slots": "Rolling Slots",
+        "pinned_slots": "Pinned Slots",
         "shuffle_chronological": "Shuffle",
     }
 
@@ -1339,6 +1447,32 @@ def create_app() -> Flask:
             lambda: service.set_playlist_slot_count(playlist_id, count),
             ok_msg=f"Rolling Slots set to {count} show{'s' if count != 1 else ''}.",
             fail_label="Slot count change",
+        )
+
+    @app.route("/playlist/<int:playlist_id>/pins", methods=["POST"])
+    def change_pins(playlist_id: int):
+        try:
+            slot_count, assignments = _parse_pin_form(request.form)
+        except ValueError as exc:
+            if _wants_json():
+                return jsonify({"ok": False, "message": str(exc)}), 400
+            abort(400)
+
+        def _ok(moved):
+            if moved:
+                return (
+                    "Pinned slots saved. Shows past the slot count were moved "
+                    "into the shortest remaining slot."
+                )
+            return "Pinned slots saved."
+
+        return _playlist_action(
+            playlist_id,
+            lambda: service.save_pinned_slots(
+                playlist_id, assignments, slot_count=slot_count,
+            ),
+            ok_msg=_ok,
+            fail_label="Pinned slots",
         )
 
     @app.route("/playlist/<int:playlist_id>/reshuffle", methods=["POST"])
@@ -2543,6 +2677,8 @@ def create_app() -> Flask:
                     "include_specials": bool(s.get("include_specials", False)),
                     "include_movies":   bool(s.get("include_movies", False)),
                     "weight":           s.get("weight", 1),
+                    "pin_slot":         s.get("pin_slot"),
+                    "pin_order":        s.get("pin_order"),
                 }
                 for s in view.shows
             ],
