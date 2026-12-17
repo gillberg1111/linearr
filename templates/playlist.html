@@ -41,6 +41,7 @@
     </script>
     {% set mode_labels = {
       'rotation': 'Rotation',
+      'rotation_slots': 'Rolling Slots',
       'air_date': 'Air Date',
       'rotation_blocks': 'Block Scheduling',
       'rotation_weighted': 'Weighted Rotation',
@@ -55,6 +56,7 @@
       · {{ playlist.item_count }} episode{{ '' if playlist.item_count == 1 else 's' }}
       · sorted by <strong>{{ mode_labels.get(playlist.sort_mode, playlist.sort_mode) }}</strong>
       {% if playlist.sort_mode == 'rotation_blocks' %}(blocks of {{ playlist.block_size }}){% endif %}
+      {% if playlist.sort_mode == 'rotation_slots' %}({{ playlist.slot_count }} slot{{ '' if playlist.slot_count == 1 else 's' }}){% endif %}
       {% if playlist.unwatched_only %}· <strong>unwatched only</strong>{% endif %}
       {% if not playlist.auto_sync %}· <strong>auto-update off</strong>{% endif %}
     </p>
@@ -106,10 +108,14 @@
 
   <form method="post" data-ajax action="{{ url_for('change_sort_mode', playlist_id=playlist.id) }}" class="sort-mode-bar sort-mode-bar-inline">
     <span class="sort-mode-label">Sort</span>
-    <div class="pill-toggle pill-toggle-5">
+    <div class="pill-toggle pill-toggle-6">
       <button type="submit" name="sort_mode" value="rotation"
               class="pill {% if playlist.sort_mode == 'rotation' %}is-active{% endif %}">
         Rotation
+      </button>
+      <button type="submit" name="sort_mode" value="rotation_slots"
+              class="pill {% if playlist.sort_mode == 'rotation_slots' %}is-active{% endif %}">
+        Rolling Slots
       </button>
       <button type="submit" name="sort_mode" value="rotation_blocks"
               class="pill {% if playlist.sort_mode == 'rotation_blocks' %}is-active{% endif %}">
@@ -135,6 +141,8 @@
         Per-show weights: edit each show's weight in the rotation list below.
       {% elif playlist.sort_mode == 'rotation_blocks' %}
         N consecutive episodes per show before rotating. Set block size below.
+      {% elif playlist.sort_mode == 'rotation_slots' %}
+        The first N shows stay in rotation. When one runs out, the next show in the list takes that same slot.
       {% elif playlist.sort_mode == 'shuffle_chronological' %}
         Random sequence, but each show's episodes stay in chronological order.
       {% else %}
@@ -151,6 +159,17 @@
              value="{{ playlist.block_size }}" class="number-input" required>
       <button type="submit" class="btn btn-sm">Update</button>
       <span class="hint">Episodes per block before rotating to the next show.</span>
+    </form>
+  {% endif %}
+
+  {% if playlist.sort_mode == 'rotation_slots' %}
+    <form method="post" data-ajax action="{{ url_for('change_slot_count', playlist_id=playlist.id) }}"
+          class="sort-mode-bar sort-mode-bar-inline">
+      <label class="sort-mode-label" for="slotCountInput">Slot count</label>
+      <input type="number" id="slotCountInput" name="slot_count" min="1" max="50" step="1"
+             value="{{ playlist.slot_count }}" class="number-input" required>
+      <button type="submit" class="btn btn-sm">Update</button>
+      <span class="hint">How many shows play at once. Later shows wait, in this list's order, and fill a slot when one finishes. At or above the number of shows, this matches Rotation.</span>
     </form>
   {% endif %}
 

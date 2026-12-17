@@ -22,7 +22,7 @@ Shared helpers:
 from __future__ import annotations
 
 import re
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from typing import Iterable, Protocol
 
@@ -163,6 +163,67 @@ def interleave_blocks(
     return interleave_weighted(shows_episodes, [bs] * len(shows_episodes))
 
 
+# Default active-show count for rotation_slots. Large enough to be a real
+# rotation, small enough that extra shows wait instead of all playing at once.
+# N >= the number of shows behaves exactly like plain round-robin.
+DEFAULT_SLOT_COUNT = 4
+
+
+def interleave_slots(
+    shows_episodes: list[list[_Ep]],
+    slot_count: int = DEFAULT_SLOT_COUNT,
+) -> list[_Ep]:
+    """Round-robin across a fixed number of slots, promoting waiting shows.
+
+    The first `slot_count` shows fill the slots. Every show after that waits,
+    in the same order. Each round takes one episode from each occupied slot.
+    When a show plays its last episode, the next waiting show takes that same
+    slot and starts on the following round. Several shows ending in one round
+    are replaced left to right. With nothing left to promote, the empty slot
+    is skipped and the rotation shrinks.
+
+    `slot_count` below 1 is treated as 1. `slot_count` >= the number of shows
+    is exactly `interleave` — nothing is held back.
+    """
+    if not shows_episodes:
+        return []
+    n_slots = max(1, int(slot_count))
+    if n_slots >= len(shows_episodes):
+        return interleave(shows_episodes)
+
+    waiting: deque[int] = deque(range(len(shows_episodes)))
+    slots: list[int | None] = [waiting.popleft() for _ in range(n_slots)]
+    cursors = [0] * len(shows_episodes)
+    out: list[_Ep] = []
+
+    def _remaining(show_i: int) -> bool:
+        return cursors[show_i] < len(shows_episodes[show_i])
+
+    while True:
+        progressed = False
+        freed: list[int] = []
+        for si, show_i in enumerate(slots):
+            if show_i is None:
+                continue
+            if _remaining(show_i):
+                out.append(shows_episodes[show_i][cursors[show_i]])
+                cursors[show_i] += 1
+                progressed = True
+                if not _remaining(show_i):
+                    freed.append(si)
+            else:
+                freed.append(si)
+        for si in freed:
+            slots[si] = waiting.popleft() if waiting else None
+        if progressed:
+            continue
+        if any(show_i is not None and _remaining(show_i) for show_i in slots):
+            continue
+        if any(_remaining(i) for i in waiting):
+            continue
+        return out
+
+
 def shuffle_chronological(
     shows_episodes: list[list[_Ep]],
     seed: int | None = None,
@@ -257,11 +318,13 @@ def compose(
     block_size: int = 1,
     shuffle_seed: int | None = None,
     crossover_map: dict[tuple[str, int, int], tuple[int, int]] | None = None,
+    slot_count: int = DEFAULT_SLOT_COUNT,
 ) -> list[_Ep]:
     """Pick a compose strategy by mode name.
 
     Modes:
       - 'rotation'              → interleave (round-robin)
+      - 'rotation_slots'        → interleave_slots(slot_count=...)
       - 'rotation_weighted'     → interleave_weighted(weights=...)
       - 'rotation_blocks'       → interleave_blocks(block_size=...)
       - 'air_date'              → air_date_sequence(show_order=...)
@@ -273,6 +336,8 @@ def compose(
         return interleave_weighted(shows_episodes, weights)
     if mode == "rotation_blocks":
         return interleave_blocks(shows_episodes, block_size)
+    if mode == "rotation_slots":
+        return interleave_slots(shows_episodes, slot_count)
     if mode == "shuffle_chronological":
         return shuffle_chronological(shows_episodes, shuffle_seed)
     return interleave(shows_episodes)
@@ -281,6 +346,7 @@ def compose(
 # Tuple of every accepted sort_mode value. Single source of truth.
 VALID_SORT_MODES = (
     "rotation",
+    "rotation_slots",
     "rotation_weighted",
     "rotation_blocks",
     "air_date",
@@ -312,6 +378,8 @@ def rebuild_tail(
     block_size: int = 1,
     shuffle_seed: int | None = None,
     crossover_map: dict[tuple[str, int, int], tuple[int, int]] | None = None,
+    slot_count: int = DEFAULT_SLOT_COUNT,
+    unwatched_tail: bool = False,
 ) -> list[_Ep]:
     """Compute the new "future" portion of a playlist.
 
@@ -320,6 +388,12 @@ def rebuild_tail(
         from each show's remainder list, then interleave the remainders with
         the appropriate algorithm. Preserves each show's position in the
         rotation when one of its episodes has already played.
+      - rotation_slots: compose the FULL sequence (watched episodes included,
+        so a finished show stays in its slot until its real last episode),
+        then drop kept items. Re-dealing only the leftovers would promote
+        waiting shows too early and scramble slot positions on every sync.
+        `unwatched_tail` also drops any episode with view_count > 0, for
+        playlists that should not put already-watched episodes back.
       - air_date / shuffle_chronological: compose the FULL canonical sequence
         using all input episodes, then drop kept ones. Preserves the
         sequence's original ordering for the unplayed tail.
@@ -336,6 +410,13 @@ def rebuild_tail(
         if getattr(e, "kind", "episode") == "movie":
             return e.rating_key in kept_movie_keys
         return (e.season, e.episode) in kept_by_show.get(e.show_rating_key, set())
+
+    if mode == "rotation_slots":
+        full = interleave_slots(shows_episodes_in_order, slot_count)
+        tail = [e for e in full if not _is_kept(e)]
+        if unwatched_tail:
+            tail = [e for e in tail if getattr(e, "view_count", 0) == 0]
+        return tail
 
     if mode in ("rotation", "rotation_weighted", "rotation_blocks"):
         remainders: list[list[_Ep]] = []
@@ -354,7 +435,7 @@ def rebuild_tail(
     full = compose(
         shows_episodes_in_order, mode=mode, show_order=show_order,
         weights=weights, block_size=block_size, shuffle_seed=shuffle_seed,
-        crossover_map=crossover_map,
+        crossover_map=crossover_map, slot_count=slot_count,
     )
     return [e for e in full if not _is_kept(e)]
 
