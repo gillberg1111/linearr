@@ -422,6 +422,11 @@ def ensure_pin_assignments(
     active = [s for s in all_shows if not s["is_excluded"]]
     if not active:
         return 0
+    # A routine sync calls this before rebuilding the tail, which fetches
+    # every episode list itself. Counting here as well would download each
+    # list twice when nothing needs a new slot.
+    if all(_slot_in_range(_pin_pair(show)[0], n_slots) for show in active):
+        return 0
     backends = _backends_for(row)
 
     def _count_for(show) -> int | None:
@@ -469,11 +474,12 @@ def _pins_to_store(
 ) -> list[tuple[str, int, int]]:
     """Turn an editor submission into rows to write.
 
-    Active shows that stayed in a slot in the same relative order keep the
-    pin_order already stored, so a save does not collapse gaps that an
-    excluded show is holding. A show that moved slots is appended. A slot
-    whose active shows were reordered gets new orders that skip numbers
-    still held by excluded shows.
+    Active shows that stayed in a slot, in the same relative order, keep the
+    pin_order already stored when every show that moved into the slot is
+    submitted after them. That keeps gaps an excluded show is holding.
+    A show placed ahead of those stayers, or a reorder of the stayers, is
+    written in the submitted order, skipping numbers still held by excluded
+    shows.
     """
     by_key = {r["show_rating_key"]: r for r in rows}
     grouped: dict[int, list[tuple[int, str]]] = {}
@@ -500,7 +506,10 @@ def _pins_to_store(
             key in by_key for key in keys
         ) else []
         db_stayers = [key for key in current_keys if key in set(keys)]
-        if stayers == db_stayers:
+        # Appending is only correct when the editor put every newcomer after
+        # the shows that were already in the slot. C, A, B must stay C, A, B.
+        newcomers_follow = keys[:len(stayers)] == stayers
+        if stayers == db_stayers and newcomers_follow:
             max_order = -1
             for row in rows:
                 row_slot, row_order = _pin_pair(row)

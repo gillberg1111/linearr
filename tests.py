@@ -6117,6 +6117,113 @@ def test_playlist_list_does_not_fetch_pin_episode_counts():
             pass
 
 
+def test_ensure_skips_episode_fetch_when_every_pin_is_valid():
+    """A routine pinned rebuild must not download episode lists twice.
+
+    When every active show already has a slot inside 1..N, nothing can be
+    placed, so ensure_pin_assignments returns before counting. One show
+    without a slot still counts, because that is what chooses its slot.
+    """
+    import os, tempfile
+    import db as _db_mod
+    import service as _svc
+    orig = _db_mod.DB_PATH
+    tmp = tempfile.mktemp(suffix=".db")
+    orig_count = _svc._episode_count_for_config
+    calls = []
+    try:
+        _db_mod.DB_PATH = tmp
+        _db_mod.init_db()
+        pid = _db_mod.create_playlist("Pins", sort_mode="pinned_slots")
+        _db_mod.set_slot_count(pid, 2)
+        _db_mod.add_shows(pid, [
+            {"rating_key": "A", "title": "A", "pin_slot": 1, "pin_order": 0},
+            {"rating_key": "B", "title": "B", "pin_slot": 2, "pin_order": 0},
+        ])
+
+        def _counting(cfg, backends):
+            calls.append(cfg.rating_key)
+            return 5
+
+        _svc._episode_count_for_config = _counting
+        changed = _svc.ensure_pin_assignments(pid)
+        check("ensure: valid pins do not fetch episode lists",
+              changed == 0 and calls == [], f"changed={changed} calls={calls}")
+        check("ensure: valid pins are left stored",
+              _db_mod.get_show(pid, "A")["pin_slot"] == 1
+              and _db_mod.get_show(pid, "B")["pin_slot"] == 2)
+        _db_mod.add_shows(pid, [{"rating_key": "C", "title": "C"}])
+        calls.clear()
+        changed = _svc.ensure_pin_assignments(pid)
+        check("ensure: an unassigned show still counts episodes",
+              changed == 1 and set(calls) == {"A", "B", "C"}, f"changed={changed} calls={calls}")
+        check("ensure: the unassigned show was given a slot",
+              _db_mod.get_show(pid, "C")["pin_slot"] in (1, 2))
+    finally:
+        _svc._episode_count_for_config = orig_count
+        _db_mod.DB_PATH = orig
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def test_save_keeps_submitted_order_when_show_moves_ahead():
+    """Moving C in front of A and B must not be saved as A, B, C.
+
+    The fast path may append a show that the editor placed after the
+    stayers. It must not do that when the editor placed the show first.
+    An excluded show's order number stays reserved.
+    """
+    import os, tempfile
+    import db as _db_mod
+    import service as _svc
+    orig = _db_mod.DB_PATH
+    tmp = tempfile.mktemp(suffix=".db")
+    orig_clients = _svc._clients_for_playlist
+    try:
+        _db_mod.DB_PATH = tmp
+        _db_mod.init_db()
+        pid = _db_mod.create_playlist("Pins", sort_mode="pinned_slots")
+        _db_mod.set_slot_count(pid, 2)
+        _db_mod.add_shows(pid, [
+            {"rating_key": "A", "title": "A", "pin_slot": 1, "pin_order": 0},
+            {"rating_key": "B", "title": "B", "pin_slot": 1, "pin_order": 1},
+            {"rating_key": "C", "title": "C", "pin_slot": 2, "pin_order": 0},
+            {"rating_key": "X", "title": "X", "pin_slot": 1, "pin_order": 4},
+        ])
+        _db_mod.set_show_excluded(pid, "X", True)
+        _svc._clients_for_playlist = lambda row: []
+        _svc.save_pinned_slots(
+            pid,
+            {"C": (1, 0), "A": (1, 1), "B": (1, 2)},
+            slot_count=2,
+            episode_counts={"A": 3, "B": 3, "C": 3, "X": 3},
+        )
+        order = [
+            (s["pin_order"], s["show_rating_key"])
+            for s in _db_mod.list_shows(pid)
+            if s["pin_slot"] == 1 and not s["is_excluded"]
+        ]
+        order.sort()
+        check("save: C moved ahead of A and B stays first",
+              [k for _o, k in order] == ["C", "A", "B"], f"got {order}")
+        check("save: excluded X keeps its reserved order",
+              _db_mod.get_show(pid, "X")["pin_order"] == 4
+              and _db_mod.get_show(pid, "X")["pin_slot"] == 1)
+        # The written orders must not reuse 4.
+        used = {s["pin_order"] for s in _db_mod.list_shows(pid) if s["pin_slot"] == 1}
+        check("save: active orders do not collide with the excluded show",
+              len(used) == 4, f"got {used}")
+    finally:
+        _svc._clients_for_playlist = orig_clients
+        _db_mod.DB_PATH = orig
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
 def main() -> int:
     tests = [v for k, v in globals().items() if k.startswith("test_")]
     for t in tests:
