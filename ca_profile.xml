@@ -1,17 +1,16 @@
 <?xml version="1.0"?>
 <CommunityApplications>
   <Profile>
-**Linearr — the missing show sequencer for Plex.**
+**Linearr — the missing show sequencer for Plex, Jellyfin, and Emby.**
 
-Linearr builds custom Plex playlists across multiple TV shows (and their movies)
-in two ways:
+Linearr builds playlists that mix episodes from several TV shows (and their movies), then keeps them up to date. Use it with Plex, Jellyfin, Emby, or any combination.
 
-- **Rotation:** round-robin across shows (Show A S01E01 → Show B S01E01 → Show A S01E02 → ...).
-- **Air Date:** chronological across every show, with multi-part crossovers (Part 1 / Pt. 2 / (N) in episode titles) kept aligned even when they span different shows.
+- **Build** by show, by genre or smart rules, or from 23 ready-made franchise watch orders.
+- **Order** episodes seven ways: Rotation, Rolling Slots, Pinned Slots, Block Scheduling, Weighted Rotation, Air Date, or Intelligent Shuffle. Air Date keeps multi-part crossovers together even when they span different shows.
 
-Per-show season range, optional specials, auto-detected associated movies (e.g. *Psych: The Movie*), an optional "Unwatched only" filter, and automatic syncing of newly-aired episodes/seasons (per-playlist toggle to lock if you want).
+Per-show season range, optional specials, auto-detected associated movies (e.g. *Psych: The Movie*), an optional "Unwatched only" filter, and automatic syncing of new episodes and seasons (with a per-playlist toggle).
 
-**Safety:** never deletes media files or library items — only playlists. A runtime guard disables `delete()` on Episodes, Shows, Seasons, and Movies in the Plex API client.
+**Safety:** never deletes media files or library items — only playlists. Runtime guards in the Plex, Jellyfin, and Emby clients block those deletes.
 
 **Repository:** [github.com/gillberg1111/linearr](https://github.com/gillberg1111/linearr)
 **Support:** open an issue at [github.com/gillberg1111/linearr/issues](https://github.com/gillberg1111/linearr/issues)

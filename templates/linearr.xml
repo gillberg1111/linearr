@@ -11,28 +11,32 @@
   <Project>https://github.com/gillberg1111/linearr</Project>
   <Overview>
     Linearr — the missing show sequencer for Plex, Jellyfin, and Emby.
-    Automated round-robin rotation and chronological crossover alignment for your episodes (and their movies).
+    Builds playlists that mix episodes from several TV shows (and their movies), then keeps them up to date.
 
-    Configure Plex, Jellyfin, Emby, or any combination. With multiple backends configured, new playlists
-    get per-backend checkboxes; targeted servers are mirrored independently using each server's own library state.
+    Configure Plex, Jellyfin, Emby, or any combination. With more than one server configured, each new playlist
+    gets a checkbox per server, and each copy follows that server's own library and watch state.
 
-    Two sort modes per playlist:
+    Three kinds of playlist:
+    - By Show: pick the shows yourself.
+    - By Genre: filled from your library by genre or smart rules, and updated as new shows match.
+    - By Franchise: 23 ready-made watch orders mixing movies and series, or build your own.
+
+    Seven ways to order episodes (show and genre playlists):
     - Rotation: round-robin across shows (Show A S01E01, Show B S01E01, Show A S01E02, ...).
-    - Air Date: chronological across every show. Multi-part crossovers stay aligned via
-      "Part 1" / "Pt. 2" / "(N)" title parsing — perfect for "evening TV" mixes of the
-      three Law and Order series, the Chicago shows, etc.
+    - Rolling Slots: keep a set number of shows going; when one ends, the next takes its slot.
+    - Pinned Slots: assign shows to slots yourself, or let Suggest slots balance them.
+    - Block Scheduling: several episodes of each show in a row.
+    - Weighted Rotation: more episodes per cycle for the shows you choose.
+    - Air Date: chronological across every show, with multi-part crossovers kept together.
+    - Intelligent Shuffle: random, but each show stays in episode order.
 
-    Pick season ranges per show, opt in to specials, optionally include associated movies
-    (auto-detected from your movie libraries by title match — e.g. "Psych: The Movie" attaches
-    to Psych). Optional "Unwatched only" filter excludes episodes you've already watched.
-    Live AJAX preview means every change updates the episode list immediately — no page reloads.
+    Pick season ranges per show, opt in to specials, include associated movies (e.g. "Psych: The Movie" attaches
+    to Psych), or show unwatched episodes only. The preview updates as you make changes.
 
-    Flip any playlist between sort modes or toggle the unwatched filter any time; already-watched
-    episodes stay put, the future portion rebuilds. Edits show up as native playlists in
-    every client (Plex AND Jellyfin). Background scheduler prunes watched episodes (keeping
-    the last few around if you fell asleep).
+    Playlists appear as native playlists in every Plex, Jellyfin, and Emby client. New episodes are added and
+    watched ones pruned in the background, keeping the last few in case you fell asleep.
 
-    Safety: this app NEVER deletes media files or library items from Plex or Jellyfin — only playlists.
+    Safety: this app NEVER deletes media files or library items from Plex, Jellyfin, or Emby — only playlists.
   </Overview>
   <Category>MediaApp:Other Tools:</Category>
   <WebUI>http://[IP]:[PORT:5005]/</WebUI>
@@ -45,31 +49,31 @@
   <DonateText/>
   <DonateLink/>
   <Description>
-    The missing show sequencer for Plex, Jellyfin, and Emby. Automated round-robin rotation and
-    chronological crossover alignment for your episodes (and their movies).
-    • Configure Plex, Jellyfin, or both — playlists mirror to whichever you target
-    • Two sort modes per playlist: Rotation (round-robin) or Air Date (chronological)
+    The missing show sequencer for Plex, Jellyfin, and Emby. Builds playlists that mix episodes from several
+    TV shows (and their movies), then keeps them up to date.
+    • Plex, Jellyfin, Emby, or any combination — playlists mirror to whichever you target
+    • Build by show, by genre or smart rules, or from 23 ready-made franchise watch orders
+    • Seven sort modes: Rotation, Rolling Slots, Pinned Slots, Blocks, Weighted, Air Date, Shuffle
     • Air Date mode aligns multi-part crossovers (Part 1 / Pt. 2 / (1)) across different shows
     • Per-show season range, optional specials, auto-detected associated movies (e.g. Psych: The Movie)
     • Per-playlist "Unwatched only" filter
-    • Pinned "Selected" tray when picking shows
-    • Live AJAX preview with 10/25/50/100/All pagination — no page reloads on config changes
+    • Live preview — no page reloads on config changes
     • Add / remove / reorder shows; switch sort mode or filter any time
-    • Background prune of watched episodes (keeps a configurable fall-asleep buffer)
-    • Native playlist on every targeted server — works in every Plex AND Jellyfin client
-    • Never deletes media files or library items (hard runtime guards on both backends)
+    • New episodes added and watched ones pruned in the background
+    • Native playlist on every targeted server — works in every Plex, Jellyfin, and Emby client
+    • Never deletes media files or library items (runtime guards for every server)
   </Description>
 
   <Config Name="WebUI Port" Target="5005" Default="5005" Mode="tcp" Description="Port for the rotator web UI." Type="Port" Display="always" Required="true" Mask="false">5005</Config>
 
   <Config Name="Appdata" Target="/data" Default="/mnt/user/appdata/linearr" Mode="rw" Description="Persistent state (SQLite DB + stable device id)." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/linearr</Config>
 
-  <!-- Plex (set both to enable; leave blank for Jellyfin-only installs) -->
+  <!-- Plex (set both to enable; leave blank if you don't use Plex) -->
   <Config Name="PLEX_URL" Target="PLEX_URL" Default="" Mode="" Description="Plex server URL (use the LAN IP, not plex.tv). Leave blank to disable Plex. Example: http://192.168.1.100:32400" Type="Variable" Display="always" Required="false" Mask="false"></Config>
 
   <Config Name="PLEX_TOKEN" Target="PLEX_TOKEN" Default="" Mode="" Description="X-Plex-Token. See https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/  Leave blank to disable Plex." Type="Variable" Display="always" Required="false" Mask="true"></Config>
 
-  <!-- Jellyfin (set all three to enable; leave blank for Plex-only installs) -->
+  <!-- Jellyfin (set all three to enable; leave blank if you don't use Jellyfin) -->
   <Config Name="JELLYFIN_URL" Target="JELLYFIN_URL" Default="" Mode="" Description="Jellyfin server URL (LAN IP). Example: http://192.168.1.100:8096  Leave blank to disable Jellyfin." Type="Variable" Display="always" Required="false" Mask="false"></Config>
 
   <Config Name="JELLYFIN_USERNAME" Target="JELLYFIN_USERNAME" Default="" Mode="" Description="Jellyfin username. (Linearr authenticates as a user because the API-key path is broken on the playlist endpoints we need.)  Leave blank to disable Jellyfin." Type="Variable" Display="always" Required="false" Mask="false"></Config>
@@ -81,7 +85,7 @@
 
   <Config Name="EMBY_API_KEY" Target="EMBY_API_KEY" Default="" Mode="" Description="Emby API key. Create one in Emby Dashboard → Advanced → API Keys.  Leave blank to disable Emby." Type="Variable" Display="always" Required="false" Mask="true"></Config>
 
-  <Config Name="EMBY_USERNAME" Target="EMBY_USERNAME" Default="" Mode="" Description="Emby username (optional). Determines which user owns managed playlists.  Leave blank to disable Emby." Type="Variable" Display="always" Required="false" Mask="false"></Config>
+  <Config Name="EMBY_USERNAME" Target="EMBY_USERNAME" Default="" Mode="" Description="Emby username (optional). Determines which user owns managed playlists. Leave blank to use the first administrator." Type="Variable" Display="always" Required="false" Mask="false"></Config>
 
   <Config Name="WATCHED_KEEP" Target="WATCHED_KEEP" Default="2" Mode="" Description="How many recently-watched episodes to leave in each playlist as a fall-asleep buffer. Older watched episodes are pruned." Type="Variable" Display="always" Required="false" Mask="false">2</Config>
 
@@ -93,5 +97,5 @@
 
   <Config Name="TV_LIBRARIES" Target="TV_LIBRARIES" Default="" Mode="" Description="Comma-separated TV library names to source shows from (e.g. 'TV Shows,Dropout TV'). Leave blank for all TV libraries on every configured backend." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
 
-  <Config Name="FLASK_SECRET" Target="FLASK_SECRET" Default="" Mode="" Description="Optional. Random string for Flask session cookies. Generate with: openssl rand -hex 32" Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+  <Config Name="FLASK_SECRET" Target="FLASK_SECRET" Default="" Mode="" Description="Optional. Signs session cookies. Leave blank to have one generated and saved automatically. Generate your own with: openssl rand -hex 32" Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
 </Container>
