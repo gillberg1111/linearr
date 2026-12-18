@@ -93,8 +93,10 @@
                   <span class="pin-card-eps" data-pin-eps>{% if show.unknown %}count unavailable{% else %}{{ show.episodes }} ep{{ '' if show.episodes == 1 else 's' }}{% endif %}</span>
                 </div>
                 <div class="pin-card-controls">
+                  <button type="button" class="btn btn-icon" data-pin-move-dir="left" title="Move to the previous slot" aria-label="Move {{ show.title }} to the previous slot">◀</button>
                   <button type="button" class="btn btn-icon" data-pin-move-dir="up" title="Move earlier in this slot" aria-label="Move {{ show.title }} earlier">▲</button>
                   <button type="button" class="btn btn-icon" data-pin-move-dir="down" title="Move later in this slot" aria-label="Move {{ show.title }} later">▼</button>
+                  <button type="button" class="btn btn-icon" data-pin-move-dir="right" title="Move to the next slot" aria-label="Move {{ show.title }} to the next slot">▶</button>
                   <label class="pin-move-label">
                     <span class="hint">Slot</span>
                     <select data-pin-move aria-label="Move {{ show.title }} to a slot">
@@ -237,6 +239,15 @@
         if (orderInput) orderInput.value = String(oi);
         var sel = card.querySelector('[data-pin-move]');
         if (sel) sel.value = String(si + 1);
+        var blocked = {
+          left: si === 0,
+          right: si === cols.length - 1,
+          up: !card.previousElementSibling,
+          down: !card.nextElementSibling
+        };
+        card.querySelectorAll('[data-pin-move-dir]').forEach(function (btn) {
+          btn.disabled = blocked[btn.dataset.pinMoveDir];
+        });
       });
     });
     if (notify) {
@@ -290,13 +301,23 @@
     if (!btn) return;
     var card = btn.closest('.pin-card');
     if (!card || !card.parentElement) return;
-    if (btn.dataset.pinMoveDir === 'up' && card.previousElementSibling) {
+    var dir = btn.dataset.pinMoveDir;
+    if (dir === 'up' && card.previousElementSibling) {
       card.parentElement.insertBefore(card, card.previousElementSibling);
-      refresh(true);
-    } else if (btn.dataset.pinMoveDir === 'down' && card.nextElementSibling) {
+    } else if (dir === 'down' && card.nextElementSibling) {
       card.parentElement.insertBefore(card.nextElementSibling, card);
-      refresh(true);
+    } else if (dir === 'left' || dir === 'right') {
+      var cols = columns();
+      var dest = cols[cols.indexOf(card.closest('.pin-column')) + (dir === 'left' ? -1 : 1)];
+      if (!dest) return;
+      dest.querySelector('.pin-cards').appendChild(card);
+    } else {
+      return;
     }
+    refresh(true);
+    // Moving a card drops its focus; put it back so the button can be pressed again.
+    var opposite = { up: 'down', down: 'up', left: 'right', right: 'left' }[dir];
+    (btn.disabled ? card.querySelector('[data-pin-move-dir="' + opposite + '"]') : btn).focus();
   });
 
   editor.addEventListener('change', function (e) {

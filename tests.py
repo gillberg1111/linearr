@@ -6351,6 +6351,9 @@ def test_suggest_route_and_editor_markup():
         _P().feed(html)
         check("pin editor: season data survives the HTML attribute",
               _j.loads(seen["a"]["data-seasons"]) == seasons, f"got {seen['a']}")
+        check("pin editor: every show has a button for each direction",
+              all(html.count(f'data-pin-move-dir="{d}"') == len(rows)
+                  for d in ("left", "up", "down", "right")))
         check("pin editor: an unknown count is labelled, not shown as 0",
               seen["b"].get("data-unknown") == "1" and "count unavailable" in html and "B (?)" in html)
     finally:

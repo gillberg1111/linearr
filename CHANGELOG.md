@@ -3,6 +3,15 @@
 All notable changes to Linearr. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [3.11.1] - 2026-12-18
+
+### Added
+
+- **Left and right buttons in the Pinned Slots editor**
+  ([#23](https://github.com/gillberg1111/linearr/issues/23)). ◀ and ▶ move a
+  show to the previous or next slot without using the slot menu. Arrows that
+  can't move a show any further are dimmed.
+
 ## [3.11.0] - 2026-12-17
 
 ### Added

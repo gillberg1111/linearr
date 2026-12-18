@@ -2713,7 +2713,8 @@ input.rules-add-value-text { width: 320px; max-width: 100%; text-align: left; }
 .pin-card-main { display: flex; justify-content: space-between; gap: 0.5rem; align-items: baseline; }
 .pin-card-title { font-size: 0.88rem; font-weight: 600; }
 .pin-card-eps { font-size: 0.75rem; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.pin-card-controls { display: flex; align-items: center; gap: 0.3rem; }
+.pin-card-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.2rem; }
+.pin-card-controls .btn-icon { padding: 0.3rem; }
 .pin-move-label { display: inline-flex; align-items: center; gap: 0.25rem; margin-left: auto; }
 .pin-move-label select {
   background: var(--bg);
