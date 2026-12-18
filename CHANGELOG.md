@@ -48,6 +48,13 @@ All notable changes to Linearr. Format loosely follows
   every episode list on each visit.
 - Slot count is limited to 50 on the server, matching the form.
 
+### Upgrading
+
+- Back up `rotator.db` first. The database is upgraded automatically on startup.
+- Linearr saves each show's provider ids and year on its next sync, and uses them
+  to find a show that was removed and re-added. With a single server, a show that
+  was already missing before that sync has to be linked by hand.
+
 ## [3.10.0] - 2026-12-16
 
 ### Added

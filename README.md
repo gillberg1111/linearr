@@ -14,7 +14,8 @@ their associated movies) on **Plex**, **Jellyfin**, **Emby**, or any
 combination of them at once.
 
 Pick a set of shows and Linearr weaves their episodes into a single playlist —
-round-robin, chronological by air date, weighted, blocked, or shuffled — then
+round-robin, in slots, chronological by air date, weighted, blocked, or
+shuffled — then
 keeps it fed with new episodes and pruned of ones you've watched, on a
 schedule, in the background. Build by hand-picking shows, dynamically by genre,
 or as a chronological **franchise** watch order mixing movies and series.
@@ -49,7 +50,8 @@ of episodes, the next waiting show takes its slot.
 
 **Pinned Slots** — assign each show to a slot. Each slot plays its shows back
 to back while playback alternates across the slots. **Suggest slots** balances
-the episode totals for you, and can choose the slot count too.
+the episode totals for you, and can choose the slot count too. Nothing is saved
+until you save, and **Undo** brings the previous layout back.
 
 **Block Scheduling** — N consecutive episodes per show before rotating
 ("3 Simpsons, then 3 Futuramas, then 3 South Parks…").
@@ -166,6 +168,11 @@ untouched; the future portion regenerates instantly.
   missing an ID on one side. An informational (never blocking) banner lists
   shows not on every targeted backend; add the show to that library and the
   next sync heals it, or use **Link manually…** to pick the exact match.
+- **Deleted and re-added shows.** If a server no longer has a show, Linearr looks
+  for it under a new ID (provider IDs, then title + year) and relinks it, keeping
+  its slot, weight, and season range. If there's no clear match, only that show is
+  skipped and the playlist page tells you. If none of a playlist's shows can be
+  found, the playlist is left alone.
 - **Persistent cross-backend matches.** When a backend names a show differently
   and has no shared provider ID, **Link manually…** records a global "same show"
   link that the matcher honors everywhere — genre builds, the show picker, and
@@ -206,7 +213,8 @@ untouched; the future portion regenerates instantly.
 ### Sequencing & content
 
 - **Seven sort modes** (Rotation, Rolling Slots, Pinned Slots, Block,
-  Weighted, Air Date, Intelligent Shuffle) — switch any time; the watched portion is preserved.
+  Weighted, Air Date, Intelligent Shuffle) — switch any time; the watched
+  portion is preserved.
 - **Per-show season range** — start/end at any season; single-season shows skip
   the picker with an "all N episodes included" note.
 - **Smart specials** — a Season 0 toggle appears only on shows that have
@@ -235,7 +243,8 @@ untouched; the future portion regenerates instantly.
 - **Auto-sync new episodes** — the same sweep splices newly-aired episodes and
   new seasons into playlists and drops episodes removed from your library.
   Toggle globally (`AUTO_SYNC`) or per playlist (**Auto-update** pill).
-- **Manual "Sync Now"** — force an immediate sync; reports added/removed counts.
+- **Manual "Sync Now"** — force an immediate sync; reports added/removed counts
+  and names any server that couldn't be updated.
 - **Rename playlists** — the ✎ button next to the playlist title renames it in
   Linearr and on every backend it lives on (Plex, Jellyfin, and Emby).
 - **Metadata refresh** — a button asks every configured backend to re-fetch
@@ -587,6 +596,12 @@ items are in your library), or **Build Your Own** to open the
 [Franchise Playlist Maker](#features). Items not yet in your library are flagged
 and get added automatically once you add them and the next sync runs.
 
+**Slots** — with **Rolling Slots** or **Pinned Slots** selected, set the **Slot
+count** (1–50). For Pinned Slots, the editor shows each slot's shows and episode
+total. Move shows between slots yourself, or click **Suggest slots** to balance
+them. Tick **Choose the slot count for me** to let Linearr pick the number of
+slots as well. You can change all of this later on the playlist page.
+
 ### Edit a playlist later
 
 From the detail page: flip the sort-mode / unwatched pills (rebuilds the future
@@ -614,6 +629,8 @@ customized copy to the bundled definition.
   each show's range) splice into the future portion; episodes deleted from your
   library drop out. The played portion is never disturbed. Each playlist's
   **Auto-update** pill can opt out individually.
+- **Server problems:** if a server times out or returns an error, its playlist is
+  left as it was and the next sync tries again. Other servers still update.
 
 ### Crossover alignment (Air Date mode)
 
@@ -664,6 +681,11 @@ Settings page). Endpoints: list playlists, get a playlist's detail + rules,
 trigger a sync, list configured backends with health checks, get the genre
 cache, and get playlist stats.
 
+A sync returns `added` and `removed` counts, plus `failed_backends` (servers
+whose playlist wasn't updated) and `shows_not_found` (the `title` and `backend`
+of each show a server no longer has). It can return 200 with failures listed, so
+check those fields.
+
 **Outbound webhooks** — configured on the Settings page; Linearr POSTs a JSON
 payload on `playlist.created`, `playlist.synced` (only when episodes changed),
 and `playlist.deleted`. The payload includes the event type, timestamp,
@@ -705,6 +727,9 @@ docker compose pull && docker compose up -d
 
 **Unraid:** container icon → **Check for Updates** (or **Force Update**).
 
+**Image tags:** `:latest` follows the `main` branch. To stay on one release, use
+its number without the "v", such as `:3.11.0`, or `:3.11` for that series.
+
 **Python:**
 ```bash
 git pull && .venv/bin/pip install -r requirements.txt
@@ -712,7 +737,8 @@ systemctl restart linearr   # if using the systemd unit
 ```
 
 SQLite migrations run automatically on startup (lightweight introspection-based
-`ALTER TABLE`s). Existing playlists are never modified during updates.
+`ALTER TABLE`s). Back up `rotator.db` before updating so you can go back to an
+older version if you need to.
 
 ---
 
@@ -734,6 +760,18 @@ exactly which backend a delete failed on, and the logs show the DELETE status.
 **Playlist looks out of order after a manual edit in the server's UI** — Linearr
 owns the future portion; manual reorders inside Plex/Jellyfin/Emby get
 overwritten on the next add/remove/reorder/sort change. Use Linearr's controls.
+
+**"The playlist on … couldn't be updated"** — that server timed out or returned
+an error. Its playlist was left as it was. Check the server, then use **Sync
+Now**; the logs have the exact error.
+
+**"… wasn't found on …, so it was skipped"** — the server no longer has that
+show. Add it back and sync, use **Link manually…** on the playlist page to pick
+the right show, or remove it from the playlist.
+
+**"None of this playlist's shows were found"** — usually a library that was
+rebuilt or whose drive is disconnected. The playlist was left alone; check the
+library on that server, then sync again.
 
 **Associated movies don't appear** — matching is word-boundary on title; the
 movie title must contain the show's name as a word. Check the title metadata if
