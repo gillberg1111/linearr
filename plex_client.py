@@ -36,6 +36,7 @@ from media_client import (
     MovieSummary,
     PlaylistItem,
     SeasonSummary,
+    ShowNotFoundError,
     ShowSummary,
 )
 
@@ -341,7 +342,10 @@ class PlexClient(MediaClient):
         end_season: int | None = None,
         include_specials: bool = False,
     ) -> list[EpisodeRef]:
-        show = self._get_show(rating_key)
+        try:
+            show = self._get_show(rating_key)
+        except NotFound as exc:
+            raise ShowNotFoundError(f"Plex has no show with id {rating_key}") from exc
 
         regulars = []
         specials = []

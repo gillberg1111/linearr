@@ -30,6 +30,8 @@ Schema:
     weight                   INTEGER  — per-show weight for rotation_weighted (default 1)
     pin_slot                 INTEGER  — 1-based slot for pinned_slots (NULL until assigned)
     pin_order                INTEGER  — order within pin_slot (NULL until assigned)
+    show_identity            TEXT     — JSON {"ids": [[type, id]], "year"}; NULL until looked up
+    not_found_on             TEXT     — CSV of backends that say the show's id doesn't exist
     start_season             INTEGER  — lowest season to include (default 1)
     end_season               INTEGER  — highest season to include (NULL = no cap)
     include_specials         INTEGER  — 0/1: include Season 0 in the rotation
@@ -559,6 +561,15 @@ def init_db() -> None:
         if "pin_order" not in show_cols:
             conn.execute("ALTER TABLE playlist_shows ADD COLUMN pin_order INTEGER")
 
+        # What identifies the show apart from its server id, so it can be
+        # found again after being removed and re-added. NULL = not looked up.
+        if "show_identity" not in show_cols:
+            conn.execute("ALTER TABLE playlist_shows ADD COLUMN show_identity TEXT")
+        if "not_found_on" not in show_cols:
+            conn.execute(
+                "ALTER TABLE playlist_shows ADD COLUMN not_found_on TEXT NOT NULL DEFAULT ''"
+            )
+
 
 def create_playlist(
     name: str,
@@ -732,6 +743,7 @@ _PLAYLIST_ID_COLS = {
 _PLAYLIST_SHOW_COLS = {
     "plex_show_item_id", "jellyfin_show_item_id", "emby_show_item_id",
     "movie_rating_keys", "jellyfin_movie_item_ids", "emby_movie_item_ids",
+    "show_identity", "not_found_on",
 }
 
 
@@ -779,6 +791,14 @@ def set_plex_show_item_id(
 ) -> None:
     """Persist the Plex show ratingKey matched at add-time or healed at sync-time."""
     _set_playlist_show_column("plex_show_item_id", playlist_id, show_rating_key, plex_show_item_id)
+
+
+def set_show_identity(playlist_id: int, show_rating_key: str, identity: str | None) -> None:
+    _set_playlist_show_column("show_identity", playlist_id, show_rating_key, identity)
+
+
+def set_show_not_found_on(playlist_id: int, show_rating_key: str, backends_csv: str) -> None:
+    _set_playlist_show_column("not_found_on", playlist_id, show_rating_key, backends_csv)
 
 
 def set_jellyfin_show_item_id(
@@ -931,8 +951,8 @@ def add_shows(playlist_id: int, configs: list[dict]) -> None:
                     start_season, end_season, include_specials,
                     include_movies, movie_rating_keys, jellyfin_movie_item_ids,
                     emby_movie_item_ids,
-                    excluded_episode_keys, pin_slot, pin_order)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    excluded_episode_keys, pin_slot, pin_order, show_identity)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     playlist_id,
                     cfg["rating_key"],
@@ -953,6 +973,7 @@ def add_shows(playlist_id: int, configs: list[dict]) -> None:
                     excl_str,
                     pin_slot,
                     pin_order,
+                    cfg.get("show_identity"),
                 ),
             )
             next_pos += 1

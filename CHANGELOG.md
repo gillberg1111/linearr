@@ -3,6 +3,51 @@
 All notable changes to Linearr. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [3.11.0] - 2026-12-17
+
+### Added
+
+- **Pinned Slots** ([#23](https://github.com/gillberg1111/linearr/issues/23),
+  phase 2). A new ordering mode, `pinned_slots`. You assign each show to a
+  slot; a slot plays its shows back to back, and playback alternates across
+  the slots. The slot editor is on the create page and the playlist page, with
+  episode totals and a bar chart per slot. New shows go to the shortest slot
+  and stay there. The migration adds nullable `playlist_shows.pin_slot` and
+  `pin_order`.
+- **Suggest slots** (#23, phase 3). A button in the Pinned Slots editor that
+  balances episode totals across the slots, longest show first. It can also
+  choose the slot count, aiming to keep every slot within a set percentage of
+  the longest show (default 10%). Nothing is saved until you save, and Undo
+  puts the previous layout back.
+
+### Fixed
+
+- The create page's slot editor now updates its episode totals when you change
+  a show's seasons, specials, or excluded episodes.
+- A show whose episodes can't be counted is labelled "count unavailable" in
+  the slot editor instead of showing 0.
+- Rolling Slots no longer leaves a gap in the rotation for a show that has no
+  episodes.
+- Counting episodes for Pinned Slots gives up on an unreachable server after
+  the first failure instead of waiting once per show.
+- When a server fails during a playlist change, sync, or prune, the message now
+  says which one couldn't be updated. It used to report plain success. The
+  REST sync response gains `failed_backends`.
+- A franchise sync no longer empties a playlist when the server's library
+  can't be read. That server is skipped and reported instead.
+- A show that was deleted from a server no longer stops the whole playlist from
+  updating on Plex, or disappears without a word on Jellyfin and Emby. Linearr
+  looks for it under a new id first (provider ids, then title and year). If it
+  isn't there, only that show is skipped, and the playlist page says so and
+  offers a manual link. If none of a playlist's shows are found, or the library
+  lists nothing, the playlist is left alone. The REST sync response gains
+  `shows_not_found`. The migration adds `playlist_shows.show_identity` and
+  `not_found_on`.
+- Warning messages appear in orange instead of as green success toasts.
+- The Pinned Slots page reuses recent episode totals instead of downloading
+  every episode list on each visit.
+- Slot count is limited to 50 on the server, matching the form.
+
 ## [3.10.0] - 2026-12-16
 
 ### Added

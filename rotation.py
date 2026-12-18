@@ -168,6 +168,16 @@ def interleave_blocks(
 # N >= the number of shows behaves exactly like plain round-robin.
 DEFAULT_SLOT_COUNT = 4
 
+# Upper bound for both slot modes. The editor draws one column per slot and
+# placement allocates one entry per slot, so an unbounded value from a crafted
+# request could exhaust memory.
+MAX_SLOT_COUNT = 50
+
+
+def clamp_slot_count(value) -> int:
+    """Slot count limited to 1..MAX_SLOT_COUNT."""
+    return max(1, min(MAX_SLOT_COUNT, int(value)))
+
 
 def interleave_slots(
     shows_episodes: list[list[_Ep]],
@@ -183,8 +193,10 @@ def interleave_slots(
     is skipped and the rotation shrinks.
 
     `slot_count` below 1 is treated as 1. `slot_count` >= the number of shows
-    is exactly `interleave` — nothing is held back.
+    is exactly `interleave` — nothing is held back. Shows with no episodes
+    never take a slot; seating one would leave a hole in the round.
     """
+    shows_episodes = [eps for eps in shows_episodes if eps]
     if not shows_episodes:
         return []
     n_slots = max(1, int(slot_count))
@@ -368,6 +380,101 @@ def group_pinned_shows(shows: list[dict], slot_count: int) -> list[list[dict]]:
     for show, (slot, order) in zip(shows, placed):
         buckets[slot - 1].append((order, show))
     return [[show for _order, show in sorted(bucket)] for bucket in buckets]
+
+
+# Suggest Slots: how far a slot may be from the longest show, in percent.
+DEFAULT_SLOT_TOLERANCE = 10
+
+
+def _pack_longest_first(
+    counts: list[int | None], order: list[int], n_slots: int,
+) -> tuple[list[list[int]], list[int]]:
+    """Deal `order` into slots, each show going to the shortest slot so far."""
+    slots: list[list[int]] = [[] for _ in range(n_slots)]
+    totals = [0] * n_slots
+    for i in order:
+        # An empty slot wins a tie so zero-length shows spread out too.
+        si = min(range(n_slots), key=lambda s: (totals[s], len(slots[s]), s))
+        slots[si].append(i)
+        totals[si] += counts[i] or 0
+    return slots, totals
+
+
+def _slot_deviation(totals: list[int], target: int) -> float:
+    """Worst distance of any slot from `target`, as a percent of it."""
+    return max(abs(t - target) for t in totals) * 100.0 / target
+
+
+def suggest_pinned_slots(
+    episode_counts: list[int | None],
+    current_slots: list[int | None] | None = None,
+    slot_count: int = DEFAULT_SLOT_COUNT,
+    *,
+    auto_count: bool = False,
+    tolerance: float = DEFAULT_SLOT_TOLERANCE,
+) -> dict:
+    """Propose a balanced Pinned Slots layout. Pure; nothing is stored.
+
+    Shows are packed longest first, each into the currently shortest slot.
+    Equal lengths keep input order, so the same input always gives the same
+    layout. A count of None is unknown: that show stays in its current slot,
+    after the packed shows, and never influences the balance. If its slot no
+    longer exists it goes to the shortest one.
+
+    With `auto_count`, the slot count is chosen too. The target length is the
+    longest single show, and the largest count that keeps every slot within
+    `tolerance` percent of it wins. If no count manages that, the closest one
+    is used. Auto never picks one slot, because one slot is not a rotation;
+    with fewer than two countable shows the current count is kept.
+
+    Returns {"slot_count", "placements": [(slot, order)], "totals",
+    "deviation", "within_tolerance"}. `slot` is 1-based. `deviation` and
+    `within_tolerance` are None unless `auto_count` picked the count.
+    """
+    counts = [None if c is None else max(0, int(c)) for c in episode_counts]
+    current = list(current_slots or [])
+    current += [None] * (len(counts) - len(current))
+    n_slots = clamp_slot_count(slot_count)
+    known = sorted(
+        (i for i, c in enumerate(counts) if c is not None),
+        key=lambda i: (-counts[i], i),
+    )
+    playable = sum(1 for i in known if counts[i])
+    target = counts[known[0]] if known else 0
+
+    deviation = within = None
+    if auto_count and playable >= 2:
+        best = None
+        for n in range(2, min(playable, MAX_SLOT_COUNT) + 1):
+            dev = _slot_deviation(_pack_longest_first(counts, known, n)[1], target)
+            ok = dev <= tolerance
+            # Inside tolerance: more slots wins. Outside: closest wins, and
+            # fewer slots breaks a tie.
+            rank = (1, n, 0.0) if ok else (0, -dev, -n)
+            if best is None or rank > best[0]:
+                best = (rank, n, dev, ok)
+        _rank, n_slots, deviation, within = best
+
+    slots, totals = _pack_longest_first(counts, known, n_slots)
+    for i, count in enumerate(counts):
+        if count is not None:
+            continue
+        slot = _coerce_slot(current[i])
+        if slot is None or not 1 <= slot <= n_slots:
+            slot = min(range(n_slots), key=lambda s: (totals[s], s)) + 1
+        slots[slot - 1].append(i)
+
+    placements: list[tuple[int, int]] = [(1, 0)] * len(counts)
+    for si, members in enumerate(slots):
+        for order, i in enumerate(members):
+            placements[i] = (si + 1, order)
+    return {
+        "slot_count": n_slots,
+        "placements": placements,
+        "totals": totals,
+        "deviation": deviation,
+        "within_tolerance": within,
+    }
 
 
 def interleave_pinned(

@@ -49,6 +49,7 @@ from media_client import (
     MovieSummary,
     PlaylistItem,
     SeasonSummary,
+    ShowNotFoundError,
     ShowSummary,
 )
 
@@ -542,10 +543,10 @@ class EmbyClient(MediaClient):
             "enableUserData": "true",
         })
         if not resp.ok:
-            # Same contract as Jellyfin: a failed lookup is [] for playlist
-            # builds, and an error for callers that would persist the count.
+            # Same contract as Jellyfin: strict=True reports a missing show.
             if strict:
-                raise RuntimeError(
+                # _request already raised for every other error status.
+                raise ShowNotFoundError(
                     f"Emby episodes for {rating_key} failed: HTTP {resp.status_code}"
                 )
             return []

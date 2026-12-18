@@ -25,7 +25,7 @@
 
   function toast(message, category) {
     var el = document.createElement("div");
-    el.className = "toast toast-" + (category === "error" ? "error" : "ok");
+    el.className = "toast toast-" + (category === "error" || category === "warning" ? category : "ok");
     var span = document.createElement("span");
     span.className = "toast-msg";
     span.textContent = message;
@@ -38,7 +38,7 @@
     el.appendChild(span);
     el.appendChild(btn);
     ensureStack().appendChild(el);
-    var ttl = category === "error" ? 10000 : 5000;
+    var ttl = category === "error" || category === "warning" ? 10000 : 5000;
     el._timer = setTimeout(function () { dismiss(el); }, ttl);
     return el;
   }
@@ -55,7 +55,8 @@
     if (!flashes.length) return;
     flashes.forEach(function (f) {
       toast(f.textContent.trim(),
-            f.classList.contains("flash-error") ? "error" : "ok");
+            f.classList.contains("flash-error") ? "error"
+              : f.classList.contains("flash-warning") ? "warning" : "ok");
     });
     var wrap = document.querySelector(".flashes");
     if (wrap) wrap.remove();
@@ -134,12 +135,12 @@
           if (!data) return;
           if (data.ok && data.changed) {
             sessionStorage.setItem(PENDING_KEY, JSON.stringify({
-              message: data.message, category: "ok",
+              message: data.message, category: data.warning ? "warning" : "ok",
             }));
             window.location.reload();
             return;
           }
-          toast(data.message, data.ok ? "ok" : "error");
+          toast(data.message, !data.ok ? "error" : data.warning ? "warning" : "ok");
           if (submitter) {
             submitter.classList.remove("is-busy");
             submitter.disabled = false;

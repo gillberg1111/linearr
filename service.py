@@ -17,10 +17,12 @@ Dual-backend (v1.1.0):
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import logging
 import os
+import time
 from dataclasses import dataclass, field
 
 import db
@@ -30,8 +32,10 @@ from media_client import (
     EpisodeRef,
     MediaClient,
     MovieSummary,
+    ShowNotFoundError,
     ShowSummary,
     get_client,
+    is_unreachable_error,
     normalize_title,
     titles_match,
 )
@@ -39,6 +43,48 @@ from media_client import parse_backend_set, ALL_BACKENDS, primary_backend
 from rotation import PlaylistItem
 
 log = logging.getLogger(__name__)
+
+
+@dataclass
+class BackendProblems:
+    """What went wrong on the media servers while handling one request."""
+    failed: list[str] = field(default_factory=list)       # couldn't update
+    none_found: list[str] = field(default_factory=list)   # no show exists there
+    not_found: list[dict] = field(default_factory=list)   # {title, backend, new}
+
+    def __bool__(self) -> bool:
+        return bool(self.failed or self.none_found or self.not_found)
+
+
+# A problem on one backend never blocks the others, so problems are collected
+# rather than raised. Unset outside a web request (scheduler), where they are
+# only logged.
+_problems: contextvars.ContextVar[BackendProblems | None] = contextvars.ContextVar(
+    "backend_problems", default=None,
+)
+
+
+def start_failure_tracking() -> None:
+    _problems.set(BackendProblems())
+
+
+def stop_failure_tracking() -> None:
+    _problems.set(None)
+
+
+def take_backend_problems() -> BackendProblems:
+    """Problems since tracking started. Starts a new, empty collection."""
+    problems = _problems.get()
+    if problems is None:
+        return BackendProblems()
+    _problems.set(BackendProblems())
+    return problems
+
+
+def _note_backend_failure(backend: str) -> None:
+    problems = _problems.get()
+    if problems is not None and backend not in problems.failed:
+        problems.failed.append(backend)
 
 
 def franchise_content_hash(items: list[dict]) -> str:
@@ -117,6 +163,10 @@ class ShowConfig:
     # pin_slot is 1-based. pin_order is the position within that slot.
     pin_slot: int | None = None
     pin_order: int | None = None
+    # Provider ids {(type, id)} and premiere year: how the show is recognised
+    # if its server id stops existing. None = never looked up.
+    provider_ids: set[tuple[str, str]] | None = None
+    year: int | None = None
 
     def __post_init__(self) -> None:
         # Legacy callers (Phase 1 / single-backend Plex) pass only rating_key
@@ -224,8 +274,8 @@ def _episodes_for_config(
     if not target_id:
         return []
     client = _client_for(backend)
-    # Jellyfin and Emby return [] when the episode request fails. strict
-    # makes that a raised error so a count of 0 is only a real empty show.
+    # Jellyfin and Emby return [] for a show that doesn't exist. strict makes
+    # that ShowNotFoundError, which Plex always raises.
     if strict and backend in ("jellyfin", "emby"):
         eps = client.episodes_for_show(
             target_id,
@@ -290,6 +340,20 @@ def _parse_excluded_episodes(raw: str | None) -> set[tuple[int, int]]:
     return out
 
 
+def _encode_identity(ids: set, year: int | None) -> str:
+    return json.dumps({"ids": sorted(list(p) for p in ids), "year": year})
+
+
+def _decode_identity(raw: str | None) -> tuple[set[tuple[str, str]] | None, int | None]:
+    if not raw:
+        return None, None
+    try:
+        data = json.loads(raw)
+        return {(str(t), str(v)) for t, v in data.get("ids") or []}, data.get("year")
+    except (ValueError, TypeError, AttributeError):
+        return None, None
+
+
 def _config_from_row(row) -> ShowConfig:
     raw_plex_keys = row["movie_rating_keys"] if "movie_rating_keys" in row.keys() else ""
     plex_movies = [k for k in (raw_plex_keys or "").split(",") if k]
@@ -313,6 +377,7 @@ def _config_from_row(row) -> ShowConfig:
     raw_pin_order = _row_get(row, "pin_order", None)
     pin_slot = int(raw_pin_slot) if raw_pin_slot is not None else None
     pin_order = int(raw_pin_order) if raw_pin_order is not None else None
+    provider_ids, year = _decode_identity(_row_get(row, "show_identity", None))
     return ShowConfig(
         rating_key=row["show_rating_key"],
         title=row["show_title"],
@@ -332,28 +397,78 @@ def _config_from_row(row) -> ShowConfig:
         is_excluded=is_excl,
         pin_slot=pin_slot,
         pin_order=pin_order,
+        provider_ids=provider_ids,
+        year=year,
     )
 
 
-def _episode_count_for_config(cfg: ShowConfig, backends: list[str]) -> int | None:
+# Episode totals for the slot editor. Every pinned rebuild already downloads
+# the full episode lists, so it records the totals here and opening the page
+# does not download them again. Only the page reads this; decisions that get
+# stored always use a fresh count.
+_COUNT_TTL_SECONDS = 1800
+_COUNT_CACHE_MAX = 5000
+_count_cache: dict[tuple, tuple[float, int]] = {}
+
+
+def _count_key(cfg: ShowConfig, backend: str) -> tuple:
+    """Everything that changes a show's total, so an edit misses the cache."""
+    return (
+        backend, cfg.id_for(backend), cfg.start_season, cfg.end_season,
+        bool(cfg.include_specials), frozenset(cfg.excluded_episodes or ()),
+        tuple(cfg.movie_ids_for(backend)) if cfg.include_movies else None,
+    )
+
+
+def _remember_count(cfg: ShowConfig, backend: str, total: int) -> None:
+    if len(_count_cache) >= _COUNT_CACHE_MAX:
+        _count_cache.clear()
+    _count_cache[_count_key(cfg, backend)] = (time.monotonic(), total)
+
+
+def _recent_count(cfg: ShowConfig, backend: str) -> int | None:
+    hit = _count_cache.get(_count_key(cfg, backend))
+    if hit is None or time.monotonic() - hit[0] > _COUNT_TTL_SECONDS:
+        return None
+    return hit[1]
+
+
+def _episode_count_for_config(
+    cfg: ShowConfig, backends: list[str], down: set[str] | None = None,
+    *, allow_cached: bool = False,
+) -> int | None:
     """Episode total for placement. None when every backend lookup failed.
 
     A successful lookup that returns no episodes is 0, which is a real length.
     The largest count across backends wins so a show that exists on only one
     side still has a size.
+
+    Callers counting several shows pass one `down` set. A backend that times
+    out or refuses is added to it and skipped from then on, so a dead server
+    costs one connection wait instead of one per show. `allow_cached` accepts
+    a recent total and is for display only.
     """
     best: int | None = None
     for backend in backends:
         if not cfg.id_for(backend):
             continue
+        cached = _recent_count(cfg, backend) if allow_cached else None
+        if cached is not None:
+            best = cached if best is None else max(best, cached)
+            continue
+        if down is not None and backend in down:
+            continue
         try:
             n = len(_episodes_for_config(cfg, backend, unwatched_only=False, strict=True))
-        except Exception:
+        except Exception as exc:
+            if down is not None and is_unreachable_error(exc):
+                down.add(backend)
             log.debug(
                 "episode count failed for %s on %s", cfg.rating_key, backend,
                 exc_info=True,
             )
             continue
+        _remember_count(cfg, backend, n)
         best = n if best is None else max(best, n)
     return best
 
@@ -366,7 +481,8 @@ def _assign_pins_on_configs(
     configs: list[ShowConfig], backends: list[str], slot_count: int,
 ) -> None:
     """Fill pin_slot / pin_order on configs that don't have a valid slot yet."""
-    counts = [_episode_count_for_config(c, backends) for c in configs]
+    down: set[str] = set()
+    counts = [_episode_count_for_config(c, backends, down) for c in configs]
     placed = rotation.resolve_pin_assignments(
         counts, _pin_assignments(configs), slot_count,
     )
@@ -428,12 +544,13 @@ def ensure_pin_assignments(
     if all(_slot_in_range(_pin_pair(show)[0], n_slots) for show in active):
         return 0
     backends = _backends_for(row)
+    down: set[str] = set()
 
     def _count_for(show) -> int | None:
         key = show["show_rating_key"]
         if episode_counts is not None:
             return episode_counts[key] if key in episode_counts else None
-        return _episode_count_for_config(_config_from_row(show), backends)
+        return _episode_count_for_config(_config_from_row(show), backends, down)
 
     totals = [0] * n_slots
     max_order = [-1] * n_slots
@@ -560,7 +677,7 @@ def save_pinned_slots(
             or rotation.DEFAULT_SLOT_COUNT
         ))
     else:
-        sc = max(1, int(slot_count))
+        sc = rotation.clamp_slot_count(slot_count)
         db.set_slot_count(playlist_id, sc)
 
     cleaned: list[tuple[str, int, int]] = []
@@ -760,6 +877,157 @@ def _build_crossover_map(playlist_id: int) -> dict[tuple[str, int, int], tuple[i
     return cmap
 
 
+class NoShowsFoundError(RuntimeError):
+    """None of a playlist's shows exist on a backend."""
+
+
+def _find_replacement(cfg: ShowConfig, candidates: list, taken: set[str]) -> str | None:
+    """The new id of a show whose old id is gone, or None if unsure.
+
+    A shared provider id decides it. Title is only enough when the year also
+    agrees and no provider id contradicts it. More than one match is None:
+    linking the wrong show is worse than asking the user.
+    """
+    ids, year = cfg.provider_ids or set(), cfg.year
+    pool = [s for s in candidates if str(s.rating_key) not in taken]
+    hits = [s for s in pool if _show_id_set(s) & ids]
+    if not hits and year is not None:
+        known = dict(ids)
+        hits = [
+            s for s in pool
+            if s.year == year and titles_match(s.title, cfg.title)
+            and not any(t in known and known[t] != v for t, v in _show_id_set(s))
+        ]
+    return str(hits[0].rating_key) if len(hits) == 1 else None
+
+
+_SET_SHOW_ID = {
+    "plex": db.set_plex_show_item_id,
+    "jellyfin": db.set_jellyfin_show_item_id,
+    "emby": db.set_emby_show_item_id,
+}
+
+
+def _relink_missing_shows(
+    playlist_id: int, backend: str, missing: list[ShowConfig], all_configs: list[ShowConfig],
+) -> None:
+    """Point each missing show at its new id on `backend`, where one is clear.
+
+    Raises if the library can't be listed or lists as empty. Then "not found"
+    describes the library, not the show, and nothing should be skipped.
+    """
+    candidates = _client_for(backend).list_all_shows()
+    if not candidates:
+        raise RuntimeError(f"{backend} lists no shows at all")
+    taken = {str(c.id_for(backend)) for c in all_configs if c.id_for(backend)}
+    for cfg in missing:
+        if not cfg.provider_ids:
+            for other in ALL_BACKENDS:
+                if other == backend or not cfg.id_for(other):
+                    continue
+                try:
+                    summary = _client_for(other).get_show_summary(cfg.id_for(other))
+                except Exception:
+                    continue
+                cfg.provider_ids = _show_id_set(summary)
+                cfg.year = cfg.year or summary.year
+                break
+        new_id = _find_replacement(cfg, candidates, taken)
+        if not new_id:
+            continue
+        log.info("Relinked '%s' on %s: %s -> %s",
+                 cfg.title, backend, cfg.id_for(backend), new_id)
+        setattr(cfg, f"{backend}_rating_key", new_id)
+        _SET_SHOW_ID[backend](playlist_id, cfg.rating_key, new_id)
+        taken.add(new_id)
+
+
+def _fetch_for_rebuild(
+    configs: list[ShowConfig], backend: str, unwatched_only: bool, relink=None,
+) -> tuple[list[ShowConfig], list[list[EpisodeRef]], list[ShowConfig]]:
+    """Episode lists for a rebuild: (shows found, their episodes, shows missing).
+
+    Only "this id does not exist" makes a show missing. Any other error is
+    raised, which leaves the playlist as it is. `relink` gets the missing
+    shows and may give them new ids; those are then tried once more.
+    """
+    fetched: dict[int, list[EpisodeRef]] = {}
+
+    def _fetch(targets: list[ShowConfig]) -> list[ShowConfig]:
+        gone = []
+        for cfg in targets:
+            try:
+                fetched[id(cfg)] = _episodes_for_config(
+                    cfg, backend, unwatched_only=unwatched_only, strict=True,
+                )
+            except ShowNotFoundError:
+                gone.append(cfg)
+        return gone
+
+    missing = _fetch(configs)
+    if missing and relink is not None:
+        old_ids = {id(c): c.id_for(backend) for c in missing}
+        relink(missing)
+        changed = [c for c in missing if c.id_for(backend) != old_ids[id(c)]]
+        still_gone = {id(c) for c in _fetch(changed)}
+        missing = [c for c in missing if c not in changed or id(c) in still_gone]
+    found = [c for c in configs if id(c) in fetched]
+    return found, [fetched[id(c)] for c in found], missing
+
+
+def _record_not_found(
+    playlist_id: int, backend: str, configs: list[ShowConfig], missing: list[ShowConfig],
+) -> None:
+    """Save which shows `backend` no longer has, for the playlist page."""
+    gone = {c.rating_key for c in missing}
+    checked = {c.rating_key for c in configs if c.id_for(backend)}
+    problems = _problems.get()
+    for row in db.list_shows(playlist_id):
+        key = row["show_rating_key"]
+        if key not in checked:
+            continue
+        before = {b for b in (_row_get(row, "not_found_on", "") or "").split(",") if b}
+        after = before | {backend} if key in gone else before - {backend}
+        if after != before:
+            db.set_show_not_found_on(
+                playlist_id, key, ",".join(b for b in ALL_BACKENDS if b in after),
+            )
+        if key in gone:
+            log.warning("'%s' was not found on %s", row["show_title"], backend)
+            if problems is not None:
+                problems.not_found.append({
+                    "title": row["show_title"], "backend": backend,
+                    "new": backend not in before,
+                })
+
+
+def _record_identities(playlist_id: int) -> None:
+    """Save provider ids and year for shows that don't have them yet, while
+    the server still knows the show. One library listing per backend, and only
+    when something is missing."""
+    rows = [r for r in db.list_shows(playlist_id)
+            if not _row_get(r, "show_identity", None) and not _row_get(r, "not_found_on", "")]
+    if not rows:
+        return
+    ids: dict[str, set] = {r["show_rating_key"]: set() for r in rows}
+    years: dict[str, int | None] = dict.fromkeys(ids)
+    for backend in ALL_BACKENDS:
+        wanted = {str(r[_SHOW_ID_COL[backend]]): r["show_rating_key"]
+                  for r in rows if r[_SHOW_ID_COL[backend]]}
+        if not wanted:
+            continue
+        candidates = _candidates_for(backend)
+        if not candidates:
+            return  # couldn't look; try again on the next sync
+        for summary in candidates:
+            key = wanted.get(str(summary.rating_key))
+            if key is not None:
+                ids[key] |= _show_id_set(summary)
+                years[key] = years[key] or summary.year
+    for key in ids:
+        db.set_show_identity(playlist_id, key, _encode_identity(ids[key], years[key]))
+
+
 def _rebuild_tail_on(
     backend: str,
     client: MediaClient,
@@ -775,6 +1043,8 @@ def _rebuild_tail_on(
     keep_last_n: int | None = None,
     reorder_flag: list | None = None,
     slot_count: int = 4,
+    relink=None,
+    missing_out: list | None = None,
 ) -> tuple[int, int]:
     """Recompute the future portion of a playlist on a single backend.
 
@@ -793,6 +1063,10 @@ def _rebuild_tail_on(
     When `pruning_enabled` is True, the watched head buffer is trimmed to the
     last `keep_last_n` watched items and the future tail is rebuilt unwatched,
     making pruning idempotent.
+
+    A show whose id no longer exists here is offered to `relink`, then left
+    out and added to `missing_out` if that doesn't find it. If no show is
+    left, NoShowsFoundError is raised and the playlist is not touched.
     """
     relevant_configs = [c for c in configs if c.id_for(backend)]
     if not relevant_configs:
@@ -816,12 +1090,18 @@ def _rebuild_tail_on(
     # Slots are assigned from the full run of each show. Fetching only the
     # unwatched remainder would forget which show sits in which slot.
     full_history = sort_mode in rotation.FULL_HISTORY_MODES
-    shows_episodes = [
-        _episodes_for_config(
-            c, backend, unwatched_only=tail_unwatched and not full_history,
-        )
-        for c in relevant_configs
-    ]
+    relevant_configs, shows_episodes, missing = _fetch_for_rebuild(
+        relevant_configs, backend, tail_unwatched and not full_history, relink,
+    )
+    for cfg in missing:
+        _count_cache.pop(_count_key(cfg, backend), None)
+    if missing_out is not None:
+        missing_out.extend(missing)
+    if missing and not relevant_configs:
+        raise NoShowsFoundError(f"no show in this playlist exists on {backend}")
+    if sort_mode == "pinned_slots":
+        for cfg, eps in zip(relevant_configs, shows_episodes):
+            _remember_count(cfg, backend, len(eps))
     show_order = [c.id_for(backend) for c in relevant_configs]
     weights = [c.weight for c in relevant_configs]
     new_tail = rotation.rebuild_tail(
@@ -928,6 +1208,7 @@ def _rebuild_playlist_tails(
     for tb, client, pl_id in _clients_for_playlist(row):
         if not pl_id:
             continue
+        missing: list[ShowConfig] = []
         try:
             added, removed = _rebuild_tail_on(
                 tb, client, pl_id, active_configs, sm, uw,
@@ -935,11 +1216,24 @@ def _rebuild_playlist_tails(
                 slot_count=sc,
                 pruning_enabled=pe, keep_last_n=kln,
                 reorder_flag=reordered,
+                relink=lambda gone, be=tb: _relink_missing_shows(
+                    row["id"], be, gone, full_configs,
+                ),
+                missing_out=missing,
             )
             total_added += added
             total_removed += removed
+            _record_not_found(row["id"], tb, active_configs, missing)
+        except NoShowsFoundError:
+            log.warning("%s: no show in '%s' exists on %s; playlist left alone",
+                        op_label, row["name"], tb)
+            _record_not_found(row["id"], tb, active_configs, missing)
+            problems = _problems.get()
+            if problems is not None and tb not in problems.none_found:
+                problems.none_found.append(tb)
         except Exception:
             log.exception("%s failed on %s for '%s'", op_label, tb, row["name"])
+            _note_backend_failure(tb)
     return (total_added, total_removed, reordered)
 
 
@@ -968,12 +1262,9 @@ def preview_playlist(
     if not relevant:
         relevant = configs
     full_history = sort_mode in rotation.FULL_HISTORY_MODES
-    shows_eps = [
-        _episodes_for_config(
-            c, backend, unwatched_only=unwatched_only and not full_history,
-        )
-        for c in relevant
-    ]
+    relevant, shows_eps, _missing = _fetch_for_rebuild(
+        relevant, backend, unwatched_only and not full_history,
+    )
     show_order = [c.id_for(backend) for c in relevant if c.id_for(backend)]
     weights = [c.weight for c in relevant]
     composed = rotation.compose(
@@ -1080,7 +1371,7 @@ def create_managed_playlist(
         shuffle_seed = _random.randint(1, 2**31 - 1)
 
     block_size = max(1, int(block_size))
-    slot_count = max(1, int(slot_count))
+    slot_count = rotation.clamp_slot_count(slot_count)
 
     target_backends = parse_backend_set(backend)
 
@@ -1198,6 +1489,7 @@ def _config_to_db_dict(c: ShowConfig) -> dict:
         "weight": c.weight,
         "pin_slot": c.pin_slot,
         "pin_order": c.pin_order,
+        "show_identity": _encode_identity(c.provider_ids, c.year) if c.provider_ids else None,
     }
 
 
@@ -1262,6 +1554,7 @@ def remove_show_from_playlist(playlist_id: int, show_rating_key: str) -> None:
                      len(to_remove_keys), tb, show_id_on_backend, row["name"])
         except Exception:
             log.exception("remove_show failed on %s for '%s'", tb, row["name"])
+            _note_backend_failure(tb)
 
     db.remove_show(playlist_id, show_rating_key)
 
@@ -1380,7 +1673,7 @@ def set_playlist_slot_count(playlist_id: int, slot_count: int) -> None:
     row = db.get_playlist(playlist_id)
     if not row:
         raise ValueError(f"No managed playlist with id={playlist_id}")
-    new_count = max(1, int(slot_count))
+    new_count = rotation.clamp_slot_count(slot_count)
     db.set_slot_count(playlist_id, new_count)
     full_configs = [_config_from_row(r) for r in db.list_shows(playlist_id)]
     _rebuild_playlist_tails(
@@ -1476,8 +1769,10 @@ def _dedup_show_summaries_to_configs(
                     out[match_idx].jellyfin_rating_key = s.rating_key
                 if tb == "emby" and out[match_idx].emby_rating_key is None:
                     out[match_idx].emby_rating_key = s.rating_key
+                out[match_idx].provider_ids = (out[match_idx].provider_ids or set()) | _show_id_set(s)
                 if _years.get(match_idx) is None and s.year is not None:
                     _years[match_idx] = s.year
+                    out[match_idx].year = s.year
                 if not out[match_idx].thumb and s.thumb:
                     out[match_idx].thumb = s.thumb
                     out[match_idx].thumb_backend = tb
@@ -1497,6 +1792,8 @@ def _dedup_show_summaries_to_configs(
                 jellyfin_rating_key=s.rating_key if tb == "jellyfin" else None,
                 emby_rating_key=s.rating_key if tb == "emby" else None,
                 thumb_backend=tb if s.thumb else None,
+                provider_ids=_show_id_set(s),
+                year=s.year,
             )
             new_idx = len(out)
             seen_keys.setdefault(nk, []).append(new_idx)
@@ -1803,6 +2100,7 @@ def sync_playlist(playlist_id: int, force: bool = False) -> tuple[int, int]:
     _heal_missing_ids(playlist_id, row, full_configs)
 
     added, removed, reordered = _rebuild_playlist_tails(row, full_configs, op_label="sync")
+    _record_identities(playlist_id)
     if reordered and not added and not removed:
         removed = -1  # sentinel: pure reorder, no membership change
     if added or removed:
@@ -1884,6 +2182,8 @@ def link_show_backend(
     if backend not in setters:
         raise ValueError(f"Unknown backend: {backend!r}")
     setters[backend](playlist_id, show_rating_key, target_key)
+    # The user may have picked a different show; look its identity up again.
+    db.set_show_identity(playlist_id, show_rating_key, None)
 
     # Merge any other row that already owns this backend id (same show).
     survivor = dict(db.get_show(playlist_id, show_rating_key) or {})
@@ -1952,6 +2252,7 @@ def _genre_sync_discover(playlist_id: int, row, current_configs: list[ShowConfig
     existing_jf = {c.jellyfin_rating_key for c in current_configs if c.jellyfin_rating_key}
     existing_emby = {c.emby_rating_key for c in current_configs if c.emby_rating_key}
     existing_pks = {c.rating_key for c in current_configs}
+    existing_ids = set().union(*(c.provider_ids or set() for c in current_configs))
 
     new_configs: list[ShowConfig] = []
     for cand in candidates:
@@ -1962,6 +2263,10 @@ def _genre_sync_discover(playlist_id: int, row, current_configs: list[ShowConfig
         if cand.jellyfin_rating_key and cand.jellyfin_rating_key in existing_jf:
             continue
         if cand.emby_rating_key and cand.emby_rating_key in existing_emby:
+            continue
+        # Same show under a new server id. The rebuild relinks the row it
+        # already has, which keeps its slot, weight, seasons, and exclusion.
+        if cand.provider_ids and cand.provider_ids & existing_ids:
             continue
         new_configs.append(cand)
 
@@ -2445,7 +2750,14 @@ def _match_franchise_to_library(
     definition_id: int,
     playlist_id: int,
     row: dict,
+    unavailable: set[str] | None = None,
 ) -> tuple[list[str], list[str], list[str], int]:
+    """Resolve every franchise item on each backend.
+
+    A backend whose library can't be read, or reads as completely empty, is
+    added to `unavailable`. Its items come back unmatched because nothing was
+    checked, so callers must not rebuild that backend's playlist from them.
+    """
     franchise_items = db.list_franchise_items(definition_id)
     if not franchise_items:
         return [], [], [], 0
@@ -2453,9 +2765,17 @@ def _match_franchise_to_library(
     backend_caches: dict[str, dict] = {}
     for backend, client_q, _pl_id in _clients_for_playlist(row):
         try:
-            backend_caches[backend] = _build_backend_cache(backend, client_q)
+            cache = _build_backend_cache(backend, client_q)
         except Exception:
             log.warning("Failed to build library cache for backend=%s", backend, exc_info=True)
+            cache = None
+        if cache and (cache["movie_by_title_year"] or cache["show_by_title_year"]):
+            backend_caches[backend] = cache
+            continue
+        # Jellyfin and Emby list a failed request as an empty library.
+        log.warning("No library content available on backend=%s", backend)
+        if unavailable is not None:
+            unavailable.add(backend)
 
     plex_keys: list[str] = []
     jellyfin_keys: list[str] = []
@@ -2704,8 +3024,9 @@ def sync_franchise_playlist(playlist_id: int, force: bool = False) -> tuple[int,
         log.warning("Franchise playlist %d has no definition_id", playlist_id)
         return (0, 0)
 
+    unavailable: set[str] = set()
     plex_keys, jellyfin_keys, emby_keys, missing_count = _match_franchise_to_library(
-        definition_id, playlist_id, row
+        definition_id, playlist_id, row, unavailable
     )
     log.debug(
         "Franchise sync '%s': %d plex, %d jf, %d emby, %d missing",
@@ -2716,6 +3037,10 @@ def sync_franchise_playlist(playlist_id: int, force: bool = False) -> tuple[int,
     order_only = False
     for tb, client, pl_id in _clients_for_playlist(row):
         if not pl_id:
+            continue
+        if tb in unavailable:
+            # Nothing was matched, so a rebuild would empty the playlist.
+            _note_backend_failure(tb)
             continue
         try:
             current = client.get_playlist_items(pl_id)
@@ -2760,6 +3085,7 @@ def sync_franchise_playlist(playlist_id: int, force: bool = False) -> tuple[int,
                 "Franchise sync failed for backend=%s playlist=%d",
                 tb, playlist_id, exc_info=True
             )
+            _note_backend_failure(tb)
 
     # Heal cover art when the playlist changed, or on any forced sync (the
     # "Sync Now" button) — the latter backfills posters on franchise playlists
@@ -3293,6 +3619,7 @@ def prune_playlist(playlist_id: int, keep_last_n: int | None = None) -> int:
             total += len(remove_keys)
         except Exception:
             log.exception("prune failed on %s for '%s'", tb, row["name"])
+            _note_backend_failure(tb)
     return total
 
 
@@ -3426,15 +3753,17 @@ def get_playlist_view(playlist_id: int, *, with_pin_counts: bool = False) -> Pla
     # Episode totals are only needed by the slot editor. Listing playlists
     # (home page, REST index) must not download every episode to draw a card.
     if with_pin_counts and (row["sort_mode"] or "") == "pinned_slots":
+        down: set[str] = set()
         for show in shows:
             try:
                 counted = _episode_count_for_config(
-                    _config_from_row(show), backend_set,
+                    _config_from_row(show), backend_set, down, allow_cached=True,
                 )
             except Exception:
                 log.debug("pin episode count failed for %s", show.get("show_rating_key"), exc_info=True)
                 counted = None
-            show["episode_count"] = 0 if counted is None else counted
+            # None stays None: the editor labels it instead of drawing 0.
+            show["episode_count"] = counted
     else:
         for show in shows:
             show.setdefault("episode_count", 0)
