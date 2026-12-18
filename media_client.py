@@ -26,6 +26,26 @@ from functools import lru_cache
 
 from rotation import PlaylistItem  # re-exported for callers; kept generic
 
+_UNREACHABLE_EXC_NAMES = {
+    "ConnectTimeout", "ConnectTimeoutError", "ConnectionError",
+    "ReadTimeout", "Timeout", "MaxRetryError", "NewConnectionError",
+}
+
+
+class ShowNotFoundError(RuntimeError):
+    """The server answered, and says this show id does not exist.
+
+    Distinct from a timeout or server error: the show was deleted, or was
+    removed and re-added under a new id."""
+
+
+def is_unreachable_error(exc: Exception) -> bool:
+    """True when a backend timed out or refused the connection.
+
+    Matches on type name so this module needs no requests/urllib3 import."""
+    return type(exc).__name__ in _UNREACHABLE_EXC_NAMES
+
+
 __all__ = [
     "MediaClient",
     "ShowSummary",

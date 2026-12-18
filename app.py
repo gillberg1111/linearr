@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-__version__ = "3.10.0"
+__version__ = "3.11.0"
 
 import logging
+import math
 import os
 import secrets
 
@@ -39,13 +40,19 @@ from media_client import (  # noqa: E402
     available_backends,
     format_backend_set,
     get_client,
+    is_unreachable_error,
     normalize_title,
     parse_backend_set,
     primary_backend,
     titles_match,
 )
 import rotation  # noqa: E402
-from rotation import DEFAULT_SLOT_COUNT, VALID_SORT_MODES  # noqa: E402
+from rotation import (  # noqa: E402
+    DEFAULT_SLOT_COUNT,
+    DEFAULT_SLOT_TOLERANCE,
+    VALID_SORT_MODES,
+    clamp_slot_count,
+)
 from service import ShowConfig  # noqa: E402
 import webhooks as _webhooks  # noqa: E402
 
@@ -63,16 +70,11 @@ log = logging.getLogger("app")
 
 _BACKEND_DISPLAY = {"plex": "Plex", "jellyfin": "Jellyfin", "emby": "Emby"}
 
-_UNREACHABLE_EXC_NAMES = {
-    "ConnectTimeout", "ConnectTimeoutError", "ConnectionError",
-    "ReadTimeout", "Timeout", "MaxRetryError", "NewConnectionError",
-}
-
 
 def _backend_unreachable_message(backend: str, exc: Exception) -> str:
     """Turn a list-shows/list-genres failure into a user-facing one-liner."""
     name = _BACKEND_DISPLAY.get(backend, backend.capitalize())
-    if type(exc).__name__ in _UNREACHABLE_EXC_NAMES:
+    if is_unreachable_error(exc):
         return (f"Couldn't reach {name} — the connection timed out or was refused. "
                 f"Check its URL in Settings and that the server is reachable from the "
                 f"Linearr container.")
@@ -117,12 +119,46 @@ def _wants_json() -> bool:
     return request.headers.get("X-Linearr-Ajax") == "1"
 
 
+def _backend_problem_note(problems) -> str:
+    """User-facing note for a service.BackendProblems. "" when there is nothing
+    new to say: a show already marked on the playlist page isn't repeated."""
+    def _names(backends) -> str:
+        return " and ".join(_BACKEND_DISPLAY.get(b, b.capitalize()) for b in backends)
+
+    parts = []
+    if problems.failed:
+        parts.append(
+            f"The playlist on {_names(problems.failed)} couldn't be updated. Check that "
+            f"the server is reachable, then use Sync now to try again."
+        )
+    if problems.none_found:
+        parts.append(
+            f"None of this playlist's shows were found on {_names(problems.none_found)}, "
+            f"so the playlist there was left alone."
+        )
+    by_backend: dict[str, list[str]] = {}
+    for item in problems.not_found:
+        if item["new"] and item["backend"] not in problems.none_found:
+            by_backend.setdefault(item["backend"], []).append(item["title"])
+    for backend, titles in by_backend.items():
+        shown = ", ".join(titles[:3])
+        if len(titles) > 3:
+            shown += f" and {len(titles) - 3} more"
+        one = len(titles) == 1
+        parts.append(
+            f"{shown} {'was' if one else 'were'}n't found on {_names([backend])}, "
+            f"so {'it was' if one else 'they were'} skipped."
+        )
+    return " ".join(parts)
+
+
 def _playlist_action(playlist_id, fn, ok_msg, fail_label, changed=True):
     """Run a playlist mutation and answer in the caller's dialect.
 
     Native form post -> flash + redirect back to the playlist (existing UX).
     linearr.js fetch (X-Linearr-Ajax: 1) -> JSON {ok, message, changed}; the
-    client toasts `message` and reloads the page iff `changed`.
+    client toasts `message` and reloads the page iff `changed`. When a backend
+    failed along the way, `warning` is true and the message says which.
 
     `ok_msg` and `changed` may be callables taking fn's return value.
     """
@@ -136,9 +172,20 @@ def _playlist_action(playlist_id, fn, ok_msg, fail_label, changed=True):
         return redirect(url_for("view_playlist", playlist_id=playlist_id))
     msg = ok_msg(result) if callable(ok_msg) else ok_msg
     did_change = changed(result) if callable(changed) else changed
+    problems = service.take_backend_problems()
+    note = _backend_problem_note(problems)
+    if note:
+        # With nothing changed, the normal message ("Already up to date.")
+        # would be wrong, so the note stands alone.
+        msg = f"{msg} {note}" if did_change else note
+        # Reload so the playlist page shows which shows are missing.
+        did_change = did_change or any(i["new"] for i in problems.not_found)
     if _wants_json():
-        return jsonify({"ok": True, "message": msg, "changed": bool(did_change)})
-    flash(msg, "ok")
+        return jsonify({
+            "ok": True, "message": msg, "changed": bool(did_change),
+            "warning": bool(note),
+        })
+    flash(msg, "warning" if note else "ok")
     return redirect(url_for("view_playlist", playlist_id=playlist_id))
 
 
@@ -464,8 +511,8 @@ def _parse_pin_form(form) -> tuple[int | None, dict[str, tuple[int, int]]]:
     """Read the Pinned Slots editor.
 
     Raises ValueError on a non-numeric slot count, slot, or order, on a
-    slot below 1, or on a negative order. A slot count below 1 is clamped
-    to 1, matching the Rolling Slots control. A slot above the count is
+    slot below 1, or on a negative order. The slot count is clamped
+    to 1..MAX_SLOT_COUNT, matching the Rolling Slots control. A slot above the count is
     kept here and folded into a remaining slot by the service.
     """
     raw_count = form.get("slot_count")
@@ -475,8 +522,7 @@ def _parse_pin_form(form) -> tuple[int | None, dict[str, tuple[int, int]]]:
             slot_count = int(str(raw_count).strip())
         except ValueError:
             raise ValueError("Slot count must be a whole number") from None
-        if slot_count < 1:
-            slot_count = 1
+        slot_count = clamp_slot_count(slot_count)
     assignments: dict[str, tuple[int, int]] = {}
     for key in form.keys():
         if not str(key).startswith("pin_slot_"):
@@ -505,6 +551,75 @@ def _parse_pin_form(form) -> tuple[int | None, dict[str, tuple[int, int]]]:
                 raise ValueError("Order within a slot cannot be negative")
         assignments[show] = (slot, order)
     return slot_count, assignments
+
+
+def _suggest_slots_response(payload) -> dict:
+    """Validate a Suggest Slots request and build the proposed layout.
+
+    The editor sends the counts it is showing, so unsaved season and
+    exclusion changes are respected and no backend is contacted. Raises
+    ValueError on malformed input.
+    """
+    def _whole(value, label: str, low: int = 0) -> int:
+        if isinstance(value, bool) or not isinstance(value, int) or value < low:
+            raise ValueError(f"{label} must be a whole number, {low} or more")
+        return value
+
+    if not isinstance(payload, dict) or not isinstance(payload.get("shows"), list):
+        raise ValueError("Expected a list of shows")
+    shows = payload["shows"]
+    if not shows:
+        raise ValueError("There are no shows to arrange")
+    keys: list[str] = []
+    counts: list[int | None] = []
+    current: list[int | None] = []
+    for show in shows:
+        if not isinstance(show, dict) or not isinstance(show.get("key"), str):
+            raise ValueError("Each show needs a key")
+        keys.append(show["key"])
+        eps, slot = show.get("episodes"), show.get("slot")
+        counts.append(None if eps is None else _whole(eps, "Episode count"))
+        current.append(None if slot is None else _whole(slot, "Slot", 1))
+    if len(set(keys)) != len(keys):
+        raise ValueError("Each show can only be listed once")
+    slot_count = _whole(payload.get("slot_count", DEFAULT_SLOT_COUNT), "Slot count", 1)
+    tolerance = _whole(payload.get("tolerance", DEFAULT_SLOT_TOLERANCE), "Tolerance")
+
+    plan = rotation.suggest_pinned_slots(
+        counts, current, slot_count,
+        auto_count=payload.get("auto") is True, tolerance=tolerance,
+    )
+    n = plan["slot_count"]
+    used = [t for t in plan["totals"] if t]
+    if not used:
+        message = "No episode counts are available, so there is nothing to balance."
+    else:
+        low, high = min(used), max(used)
+        span = f"{low}" if low == high else f"{low}–{high}"
+        message = f"Suggested {len(used)} slot{'' if len(used) == 1 else 's'} of {span} episodes."
+        empty = n - len(used)
+        if empty:
+            message += f" {empty} slot{'' if empty == 1 else 's'} left without episodes."
+        if plan["within_tolerance"] is False:
+            message += (
+                f" No slot count keeps every slot within {tolerance}% of the longest "
+                f"show. This is the closest, at {math.ceil(plan['deviation'])}%."
+            )
+    unknown = sum(1 for c in counts if c is None)
+    if unknown:
+        message += (
+            f" {unknown} show{'' if unknown == 1 else 's'} couldn't be counted and "
+            f"{'was' if unknown == 1 else 'were'} not balanced."
+        )
+    return {
+        "ok": True,
+        "slot_count": n,
+        "layout": [
+            {"key": k, "slot": slot, "order": order}
+            for k, (slot, order) in zip(keys, plan["placements"])
+        ],
+        "message": message,
+    }
 
 
 def _pin_show_dicts(show_keys, meta, configs) -> list[dict]:
@@ -552,6 +667,9 @@ def _pin_show_dicts(show_keys, meta, configs) -> list[dict]:
             "key": rk,
             "title": title,
             "episodes": total,
+            # No season data means the lookup failed, not an empty show.
+            "unknown": not seasons,
+            "index": len(out),
             "slot": cfg.pin_slot if cfg else None,
             "order": cfg.pin_order if cfg else None,
             "seasons": season_payload,
@@ -747,6 +865,24 @@ def create_app() -> Flask:
     # to form posts; if one is present and points at another site, reject.
     # /api/v1/* is exempt (keyed Bearer auth, called by external scripts).
     # ------------------------------------------------------------------ #
+    @app.before_request
+    def _track_backend_failures():
+        if request.method == "POST":
+            service.start_failure_tracking()
+
+    @app.after_request
+    def _flash_backend_failures(response):
+        # Routes that flash and redirect without _playlist_action.
+        if response.status_code in (302, 303):
+            note = _backend_problem_note(service.take_backend_problems())
+            if note:
+                flash(note, "warning")
+        return response
+
+    @app.teardown_request
+    def _stop_tracking_backend_failures(_exc):
+        service.stop_failure_tracking()
+
     @app.before_request
     def _block_cross_site_writes():
         if request.method not in ("POST", "PUT", "PATCH", "DELETE"):
@@ -964,7 +1100,7 @@ def create_app() -> Flask:
             except ValueError:
                 block_size = 1
             try:
-                slot_count = max(1, int(request.form.get("slot_count", "") or DEFAULT_SLOT_COUNT))
+                slot_count = clamp_slot_count(request.form.get("slot_count", "") or DEFAULT_SLOT_COUNT)
             except ValueError:
                 slot_count = DEFAULT_SLOT_COUNT
             # Preview uses a stable seed during a single editing session so
@@ -1089,7 +1225,7 @@ def create_app() -> Flask:
         except ValueError:
             block_size = 1
         try:
-            slot_count = max(1, int(request.form.get("slot_count", "") or DEFAULT_SLOT_COUNT))
+            slot_count = clamp_slot_count(request.form.get("slot_count", "") or DEFAULT_SLOT_COUNT)
         except ValueError:
             slot_count = DEFAULT_SLOT_COUNT
         unwatched_only = bool(request.form.get("unwatched_only"))
@@ -1220,8 +1356,10 @@ def create_app() -> Flask:
         for s in view.shows:
             for be in playlist_backends:
                 col = f"{be}_show_item_id"
-                if not s.get(col):
+                gone = be in (s.get("not_found_on") or "").split(",")
+                if gone or not s.get(col):
                     missing_on.append({
+                        "gone": gone,
                         "title": s["show_title"],
                         "missing": BACKEND_LABEL_MAP.get(be, be.capitalize()),
                         "rating_key": s["show_rating_key"],
@@ -1451,7 +1589,7 @@ def create_app() -> Flask:
     @app.route("/playlist/<int:playlist_id>/slot_count", methods=["POST"])
     def change_slot_count(playlist_id: int):
         try:
-            count = max(1, int(request.form.get("slot_count", str(DEFAULT_SLOT_COUNT))))
+            count = clamp_slot_count(request.form.get("slot_count", str(DEFAULT_SLOT_COUNT)))
         except ValueError:
             abort(400)
         return _playlist_action(
@@ -1460,6 +1598,14 @@ def create_app() -> Flask:
             ok_msg=f"Rolling Slots set to {count} show{'s' if count != 1 else ''}.",
             fail_label="Slot count change",
         )
+
+    @app.route("/api/pins/suggest", methods=["POST"])
+    def suggest_pins():
+        """Propose a balanced Pinned Slots layout. Stores nothing."""
+        try:
+            return jsonify(_suggest_slots_response(request.get_json(silent=True)))
+        except ValueError as exc:
+            return jsonify({"ok": False, "message": str(exc)}), 400
 
     @app.route("/playlist/<int:playlist_id>/pins", methods=["POST"])
     def change_pins(playlist_id: int):
@@ -1537,7 +1683,7 @@ def create_app() -> Flask:
         except ValueError:
             block_size = 1
         try:
-            slot_count = max(1, int(request.form.get("slot_count", "") or DEFAULT_SLOT_COUNT))
+            slot_count = clamp_slot_count(request.form.get("slot_count", "") or DEFAULT_SLOT_COUNT)
         except ValueError:
             slot_count = DEFAULT_SLOT_COUNT
         unwatched_only = bool(request.form.get("unwatched_only"))
@@ -2716,7 +2862,15 @@ def create_app() -> Flask:
         except Exception as exc:
             log.exception("api sync failed for playlist %d", playlist_id)
             return jsonify({"error": str(exc)}), 500
-        return jsonify({"added": added, "removed": max(removed, 0)})
+        problems = service.take_backend_problems()
+        return jsonify({
+            "added": added,
+            "removed": max(removed, 0),
+            "failed_backends": problems.failed + problems.none_found,
+            "shows_not_found": [
+                {"title": i["title"], "backend": i["backend"]} for i in problems.not_found
+            ],
+        })
 
     @app.route("/api/v1/backends", methods=["GET"])
     @_api_key_required

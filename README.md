@@ -33,7 +33,7 @@ configured.
 
 ---
 
-## Five ways to order episodes
+## Seven ways to order episodes
 
 **Rotation** — round-robin across shows in the order you picked them.
 
@@ -43,6 +43,13 @@ Show B S01E01
 Show A S01E02
 Show B S01E02
 ```
+
+**Rolling Slots** — keep a set number of shows in rotation. When one runs out
+of episodes, the next waiting show takes its slot.
+
+**Pinned Slots** — assign each show to a slot. Each slot plays its shows back
+to back while playback alternates across the slots. **Suggest slots** balances
+the episode totals for you, and can choose the slot count too.
 
 **Block Scheduling** — N consecutive episodes per show before rotating
 ("3 Simpsons, then 3 Futuramas, then 3 South Parks…").
@@ -198,8 +205,8 @@ untouched; the future portion regenerates instantly.
 
 ### Sequencing & content
 
-- **Five sort modes** (Rotation, Block, Weighted, Air Date, Intelligent
-  Shuffle) — switch any time; the watched portion is preserved.
+- **Seven sort modes** (Rotation, Rolling Slots, Pinned Slots, Block,
+  Weighted, Air Date, Intelligent Shuffle) — switch any time; the watched portion is preserved.
 - **Per-show season range** — start/end at any season; single-season shows skip
   the picker with an "all N episodes included" note.
 - **Smart specials** — a Season 0 toggle appears only on shows that have
@@ -672,10 +679,10 @@ required.
 
 ```bash
 python tests.py
-# expected: 802 passed, 0 failed, 802 total
+# expected: 973 passed, 0 failed, 973 total
 ```
 
-It covers the pure rotation/sequencing logic (all five sort modes, splice,
+It covers the pure rotation/sequencing logic (all seven sort modes, splice,
 prune, crossover alignment), the per-backend **safety guards** (Plex
 monkey-patch + Jellyfin/Emby DELETE allow-lists, with dangerous endpoints
 asserted refused), cross-backend title matching, the CSV backend-set model and
@@ -783,7 +790,7 @@ static/                picker.js + linearr.js (toasts/AJAX) + style.css +
                        bundled Inter font (fonts/).
 defaults/              franchises.json registry + bundled franchise_data/ JSON.
 images/                Banner, logo, favicons, Unraid icon, screenshots.
-tests.py               Self-contained unit tests (802).
+tests.py               Self-contained unit tests (973).
 ```
 
 Linearr serves itself with **waitress** (production WSGI server) in a single

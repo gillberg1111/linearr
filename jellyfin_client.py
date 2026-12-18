@@ -52,6 +52,7 @@ from media_client import (
     MovieSummary,
     PlaylistItem,
     SeasonSummary,
+    ShowNotFoundError,
     ShowSummary,
 )
 
@@ -535,12 +536,12 @@ class JellyfinClient(MediaClient):
             "enableUserData": "true",
         })
         if not resp.ok:
-            # Callers that build a playlist treat a failure as "no episodes"
-            # so one bad show doesn't abort the sync. Callers that persist a
-            # decision from the count (Pinned Slots) pass strict=True so a
-            # 404 is not stored as a real length of zero.
+            # Only a 404 reaches here. strict=True reports it as a missing
+            # show, so playlist rebuilds can relink or skip it and Pinned
+            # Slots doesn't store it as a real length of zero.
             if strict:
-                raise RuntimeError(
+                # _request already raised for every other error status.
+                raise ShowNotFoundError(
                     f"Jellyfin episodes for {rating_key} failed: HTTP {resp.status_code}"
                 )
             return []

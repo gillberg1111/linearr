@@ -2416,6 +2416,7 @@ input.rules-add-value-text { width: 320px; max-width: 100%; text-align: left; }
   animation: toast-in 0.22s ease-out;
 }
 .toast-ok    { border-color: rgba(46, 204, 113, 0.35); }
+.toast-warning { border-color: rgba(255, 155, 77, 0.55); }
 .toast-error { border-color: rgba(231, 76, 60, 0.45); }
 .toast-msg   { flex: 1; }
 .toast-close {
@@ -2640,6 +2641,9 @@ input.rules-add-value-text { width: 320px; max-width: 100%; text-align: left; }
   border: 1px solid var(--border);
   border-radius: var(--radius);
 }
+.pin-suggest { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.9rem; }
+.pin-suggest label { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.85rem; color: var(--fg-dim); }
+.pin-suggest-status { flex-basis: 100%; margin: 0; }
 .pin-note { margin: 0.4rem 0 0.7rem; color: var(--accent-warn); }
 .pin-chart { display: flex; flex-direction: column; gap: 0.15rem; margin: 0.8rem 0 1rem; }
 .pin-chart-row {

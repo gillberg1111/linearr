@@ -67,13 +67,16 @@
     <div class="warning-banner">
       <div class="warning-banner-head">
         <span class="warning-banner-icon" aria-hidden="true">⚠</span>
-        Some shows aren't on every backend this playlist targets
+        {% if missing_on|selectattr('gone')|list %}Some shows couldn't be found
+        {% else %}Some shows aren't on every backend this playlist targets{% endif %}
       </div>
       <ul class="warning-banner-list">
         {% for m in missing_on %}
           <li>
-            <strong>{{ m.title }}</strong> — not in your {{ m.missing }} library
-            {% if AVAILABLE_BACKENDS|length > 1 and ',' in playlist.backend %}
+            <strong>{{ m.title }}</strong> —
+            {% if m.gone %}no longer in your {{ m.missing }} library, so it isn't getting new episodes there
+            {% else %}not in your {{ m.missing }} library{% endif %}
+            {% if m.gone or (AVAILABLE_BACKENDS|length > 1 and ',' in playlist.backend) %}
               <details class="link-manually">
                 <summary>🔗 Link manually…</summary>
                 <form method="post"
@@ -98,9 +101,8 @@
         {% endfor %}
       </ul>
       <p class="warning-banner-foot">
-        These shows appear in this playlist on the side they exist on, but not on the other.
-        Add them to the missing library — Linearr will auto-detect on the next sync — or remove
-        the show below.
+        Add the show back to the library and Linearr will look for it on the next sync. You can
+        also link it manually, or remove it below.
       </p>
     </div>
   {% endif %}
@@ -185,6 +187,8 @@
         'key': s.show_rating_key,
         'title': s.show_title,
         'episodes': s.episode_count or 0,
+        'unknown': s.episode_count is none,
+        'index': loop.index0,
         'slot': s.pin_slot,
         'order': s.pin_order,
         'thumb': s.show_thumb,
@@ -307,6 +311,9 @@
                 {% elif 'emby' in playlist.backend and not on_emby %}
                   <span class="backend-badge is-warn">Not on Emby</span>
                 {% endif %}
+                {% for be in (s.not_found_on or '').split(',') if be %}
+                  <span class="backend-badge is-warn">Not found on {{ be|capitalize }}</span>
+                {% endfor %}
               </div>
               <div class="sub">
                 {% if s.start_season and s.start_season != 1 or s.end_season %}

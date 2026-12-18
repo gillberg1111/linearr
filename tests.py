@@ -4747,7 +4747,7 @@ def test_rebuild_tail_on_unchanged():
     fake = _FakeOrderClient(items)
     cfg = _svc.ShowConfig(rating_key="S1", plex_rating_key="S1", title="S1", thumb="")
     _orig_ep = _svc._episodes_for_config
-    _svc._episodes_for_config = lambda c, be, unwatched_only=False: _make_fake_episodes(1, 2)
+    _svc._episodes_for_config = lambda c, be, unwatched_only=False, **kw: _make_fake_episodes(1, 2)
     try:
         added, removed = _svc._rebuild_tail_on("plex", fake, "pl", [cfg], "rotation", False)
         check("rt1: unchanged tail returns 0,0", (added, removed) == (0, 0))
@@ -4763,7 +4763,7 @@ def test_rebuild_tail_on_pure_reorder():
     fake = _FakeOrderClient(items)
     cfg = _svc.ShowConfig(rating_key="S1", plex_rating_key="S1", title="S1", thumb="")
     _orig_ep = _svc._episodes_for_config
-    _svc._episodes_for_config = lambda c, be, unwatched_only=False: _make_fake_episodes(1, 2)
+    _svc._episodes_for_config = lambda c, be, unwatched_only=False, **kw: _make_fake_episodes(1, 2)
     try:
         flag: list[str] = []
         added, removed = _svc._rebuild_tail_on("plex", fake, "pl", [cfg], "rotation", False, reorder_flag=flag)
@@ -4782,7 +4782,7 @@ def test_rebuild_tail_on_append_newcomer():
     cfg = _svc.ShowConfig(rating_key="S1", plex_rating_key="S1", title="S1", thumb="")
     _orig_ep = _svc._episodes_for_config
     # New episode 2 sorts after 1 (suffix)
-    _svc._episodes_for_config = lambda c, be, unwatched_only=False: _make_fake_episodes(1, 2)
+    _svc._episodes_for_config = lambda c, be, unwatched_only=False, **kw: _make_fake_episodes(1, 2)
     try:
         added, removed = _svc._rebuild_tail_on("plex", fake, "pl", [cfg], "rotation", False)
         check("rt3: append newcomer returns 1,0", (added, removed) == (1, 0))
@@ -4799,7 +4799,7 @@ def test_rebuild_tail_on_leaver_only():
     cfg = _svc.ShowConfig(rating_key="S1", plex_rating_key="S1", title="S1", thumb="")
     _orig_ep = _svc._episodes_for_config
     # Only key 1 remains in config
-    _svc._episodes_for_config = lambda c, be, unwatched_only=False: _make_fake_episodes(1)
+    _svc._episodes_for_config = lambda c, be, unwatched_only=False, **kw: _make_fake_episodes(1)
     try:
         added, removed = _svc._rebuild_tail_on("plex", fake, "pl", [cfg], "rotation", False)
         check("rt4: leaver returns 0,1", (added, removed) == (0, 1))
@@ -4816,7 +4816,7 @@ def test_rebuild_tail_on_mid_tail_newcomer():
     fake = _FakeOrderClient(items)
     cfg = _svc.ShowConfig(rating_key="S1", plex_rating_key="S1", title="S1", thumb="")
     _orig_ep = _svc._episodes_for_config
-    _svc._episodes_for_config = lambda c, be, unwatched_only=False: _make_fake_episodes(1, 2)
+    _svc._episodes_for_config = lambda c, be, unwatched_only=False, **kw: _make_fake_episodes(1, 2)
     try:
         added, removed = _svc._rebuild_tail_on("plex", fake, "pl", [cfg], "rotation", False)
         check("rt5: mid-tail newcomer returns 1,0", (added, removed) == (1, 0))
@@ -4834,7 +4834,7 @@ def test_rebuild_tail_on_pruning_reorder():
     fake = _FakeOrderClient(items)
     cfg = _svc.ShowConfig(rating_key="S1", plex_rating_key="S1", title="S1", thumb="")
     _orig_ep = _svc._episodes_for_config
-    _svc._episodes_for_config = lambda c, be, unwatched_only=False: _make_fake_episodes(1, 2)
+    _svc._episodes_for_config = lambda c, be, unwatched_only=False, **kw: _make_fake_episodes(1, 2)
     _orig_wk = _svc._watched_keep
     _svc._watched_keep = lambda: 1
     try:
@@ -4876,7 +4876,7 @@ def test_rebuild_tail_on_slots_uses_full_episode_history():
     ]
     calls = []
 
-    def fake_eps(c, be, unwatched_only=False):
+    def fake_eps(c, be, unwatched_only=False, **kw):
         calls.append(unwatched_only)
         return episodes[c.rating_key]
 
@@ -4965,7 +4965,7 @@ def test_remove_active_show_rebuilds_rotation_slots_order():
         ])
         _svc._clients_for_playlist = lambda row: [("plex", store, "pl-slots")]
         _svc._episodes_for_config = (
-            lambda c, be, unwatched_only=False: episodes[c.rating_key]
+            lambda c, be, unwatched_only=False, **kw: episodes[c.rating_key]
         )
         _svc.remove_show_from_playlist(pid, "102")
         stored = [it.rating_key for it in store.items]
@@ -5758,7 +5758,7 @@ def test_lowering_slot_count_reassigns_removed_slots():
             {"rating_key": "C", "title": "C", "pin_slot": 3, "pin_order": 0},
         ])
         _svc._clients_for_playlist = lambda row: []
-        _svc._episodes_for_config = lambda c, be, unwatched_only=False: []
+        _svc._episodes_for_config = lambda c, be, unwatched_only=False, **kw: []
         moved = _svc.save_pinned_slots(
             pid,
             {"C": (3, 0)},
@@ -5941,7 +5941,7 @@ def test_rebuild_tail_on_pinned_uses_full_history():
     calls = []
     orig = _svc._episodes_for_config
 
-    def fake_eps(c, be, unwatched_only=False):
+    def fake_eps(c, be, unwatched_only=False, **kw):
         calls.append(unwatched_only)
         return episodes[c.rating_key]
 
@@ -6094,7 +6094,7 @@ def test_playlist_list_does_not_fetch_pin_episode_counts():
         pid = _db_mod.create_playlist("Pins", sort_mode="pinned_slots")
         _db_mod.add_shows(pid, [{"rating_key": "A", "title": "A", "pin_slot": 1, "pin_order": 0}])
 
-        def _counting(cfg, backends):
+        def _counting(cfg, backends, down=None, **kwargs):
             calls.append(cfg.rating_key)
             return 4
 
@@ -6141,7 +6141,7 @@ def test_ensure_skips_episode_fetch_when_every_pin_is_valid():
             {"rating_key": "B", "title": "B", "pin_slot": 2, "pin_order": 0},
         ])
 
-        def _counting(cfg, backends):
+        def _counting(cfg, backends, down=None, **kwargs):
             calls.append(cfg.rating_key)
             return 5
 
@@ -6222,6 +6222,613 @@ def test_save_keeps_submitted_order_when_show_moves_ahead():
             os.unlink(tmp)
         except OSError:
             pass
+
+
+def test_suggest_slots_balances_longest_first():
+    got = rotation.suggest_pinned_slots([10, 60, 30, 40, 20], slot_count=2)
+    check("suggest: longest first into the shortest slot",
+          got["placements"] == [(2, 2), (1, 0), (2, 1), (2, 0), (1, 1)]
+          and got["totals"] == [80, 80], f"got {got}")
+    tie = rotation.suggest_pinned_slots([5, 5, 5, 5], slot_count=2)
+    check("suggest: ties keep input order",
+          tie["placements"] == [(1, 0), (2, 0), (1, 1), (2, 1)], f"got {tie}")
+    one = rotation.suggest_pinned_slots([1, 3, 2], slot_count=1)
+    check("suggest: one slot holds every show",
+          one["placements"] == [(1, 2), (1, 0), (1, 1)], f"got {one}")
+    few = rotation.suggest_pinned_slots([1, 3], slot_count=4)
+    check("suggest: fewer shows than slots leaves slots empty",
+          few["placements"] == [(2, 0), (1, 0)] and few["totals"] == [3, 1, 0, 0], f"got {few}")
+    check("suggest: no shows", rotation.suggest_pinned_slots([], slot_count=3)["placements"] == [])
+
+
+def test_suggest_slots_unknown_counts_stay_put():
+    got = rotation.suggest_pinned_slots([None, 10, 4], [2, 1, 1], 2)
+    check("suggest: an unknown show keeps its slot and goes last",
+          got["placements"] == [(2, 1), (1, 0), (2, 0)], f"got {got}")
+    check("suggest: an unknown show adds nothing to the totals", got["totals"] == [10, 4])
+    lost = rotation.suggest_pinned_slots([None, 10, 4], [7, 1, 1], 2)
+    check("suggest: an unknown show from a missing slot joins the shortest",
+          lost["placements"][0] == (2, 1), f"got {lost}")
+
+
+def test_suggest_slots_auto_count():
+    f = lambda counts, tol: rotation.suggest_pinned_slots(
+        counts, slot_count=4, auto_count=True, tolerance=tol)
+    got = f([100, 50, 50, 60, 40], 10)
+    check("suggest auto: three slots match the longest show",
+          got["slot_count"] == 3 and got["deviation"] == 0 and got["within_tolerance"], f"got {got}")
+    check("suggest auto: a wider tolerance allows more slots",
+          f([100, 60, 60], 40)["slot_count"] == 3 and f([100, 60, 60], 20)["slot_count"] == 2)
+    miss = f([200, 10, 10], 10)
+    check("suggest auto: never collapses to one slot, and says it missed",
+          miss["slot_count"] == 2 and miss["within_tolerance"] is False, f"got {miss}")
+    check("suggest auto: one countable show keeps the slot count",
+          f([30, None], 10)["slot_count"] == 4 and f([0, 0], 10)["slot_count"] == 4)
+    check("suggest auto: capped at MAX_SLOT_COUNT",
+          f([5] * 80, 100)["slot_count"] == rotation.MAX_SLOT_COUNT)
+
+
+def test_slots_empty_show_does_not_hold_a_slot():
+    got = rotation.interleave_slots([["A1", "A2"], [], [], ["D1", "D2"]], 2)
+    check("rolling: an empty show never takes a turn", got == ["A1", "D1", "A2", "D2"], f"got {got}")
+
+
+def test_episode_count_stops_asking_a_dead_backend():
+    import service as _svc
+
+    class ConnectTimeout(Exception):
+        pass
+
+    calls = []
+
+    def _dead(cfg, backend, **kwargs):
+        calls.append(backend)
+        raise ConnectTimeout()
+
+    orig = _svc._episodes_for_config
+    _svc._episodes_for_config = _dead
+    try:
+        configs = [_svc.ShowConfig(rating_key=str(i), plex_rating_key=str(i), title="x")
+                   for i in range(5)]
+        _svc._assign_pins_on_configs(configs, ["plex"], 2)
+    finally:
+        _svc._episodes_for_config = orig
+    check("pin count: a dead backend is tried once", len(calls) == 1, f"got {len(calls)}")
+
+
+def test_suggest_route_and_editor_markup():
+    import json as _j
+    import os
+    import tempfile
+    from html.parser import HTMLParser
+    import app as _app
+    import db as _db_mod
+
+    check("pin form: slot count is capped",
+          _app._parse_pin_form({"slot_count": "1000000000"})[0] == rotation.MAX_SLOT_COUNT)
+    orig = _db_mod.DB_PATH
+    tmp = tempfile.mktemp(suffix=".db")
+    _db_mod.DB_PATH = tmp
+    try:
+        _db_mod.init_db()
+        flask_app = _app.create_app()
+        client = flask_app.test_client()
+        body = {"slot_count": 2, "shows": [
+            {"key": "a", "episodes": 10, "slot": 1},
+            {"key": "b", "episodes": 8, "slot": 1},
+            {"key": "c", "episodes": None, "slot": 2}]}
+        resp = client.post("/api/pins/suggest", json=body)
+        data = resp.get_json()
+        check("suggest route: returns a layout", resp.status_code == 200 and data["layout"] == [
+            {"key": "a", "slot": 1, "order": 0}, {"key": "b", "slot": 2, "order": 0},
+            {"key": "c", "slot": 2, "order": 1}], f"got {data}")
+        check("suggest route: reports the uncounted show", "1 show couldn't be counted" in data["message"])
+        bad = [None, {}, {"shows": []}, {"shows": [{"key": "a", "episodes": -1}]},
+               {"shows": [{"key": "a", "episodes": "5"}]},
+               {"shows": [{"key": "a"}, {"key": "a"}]},
+               {"shows": [{"key": "a"}], "slot_count": 0}]
+        codes = [client.post("/api/pins/suggest", json=b).status_code for b in bad]
+        check("suggest route: malformed input is a 400", codes == [400] * len(bad), f"got {codes}")
+
+        seasons = [{"index": 1, "episodes": 10}, {"index": 2, "episodes": 6}]
+        rows = [{"key": "a", "title": "It's \"A\"", "episodes": 16, "slot": 1, "order": 0,
+                 "index": 0, "unknown": False, "seasons": seasons},
+                {"key": "b", "title": "B", "episodes": 0, "slot": 1, "order": 1,
+                 "index": 1, "unknown": True, "seasons": []}]
+        with flask_app.test_request_context():
+            html = flask_app.jinja_env.get_template("_pinned_editor.html").render(
+                pin_groups=rotation.group_pinned_shows(rows, 2), pin_count=2,
+                pin_embedded=True, sort_mode="pinned_slots",
+                url_for=lambda endpoint, **kw: "/" + endpoint)
+        seen = {}
+
+        class _P(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                d = dict(attrs)
+                if d.get("class") == "pin-card":
+                    seen[d["data-key"]] = d
+
+        _P().feed(html)
+        check("pin editor: season data survives the HTML attribute",
+              _j.loads(seen["a"]["data-seasons"]) == seasons, f"got {seen['a']}")
+        check("pin editor: an unknown count is labelled, not shown as 0",
+              seen["b"].get("data-unknown") == "1" and "count unavailable" in html and "B (?)" in html)
+    finally:
+        _db_mod.DB_PATH = orig
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def test_backend_failures_reach_the_user():
+    import os
+    import tempfile
+    import app as _app
+    import db as _db_mod
+    import service as _svc
+
+    class _Client:
+        fail = False
+        calls = 0
+
+        def get_playlist_items(self, pl_id):
+            if self.fail:
+                raise RuntimeError("down")
+            return []
+
+        def episodes_for_show(self, rk, **kwargs):
+            self.calls += 1
+            if self.fail:
+                raise RuntimeError("down")
+            return [PlaylistItem(f"{rk}-{i}", rk, 1, i) for i in range(1, 4)]
+
+        def add_items_to_playlist(self, *a):
+            pass
+
+        def remove_items_from_playlist(self, *a):
+            pass
+
+        def replace_playlist_items(self, *a):
+            pass
+
+    fake = _Client()
+    orig = (_db_mod.DB_PATH, _svc.get_client)
+    tmp = tempfile.mktemp(suffix=".db")
+    _db_mod.DB_PATH = tmp
+    _svc.get_client = lambda backend="plex": fake
+    _svc._count_cache.clear()
+    try:
+        _db_mod.init_db()
+        client = _app.create_app().test_client()
+        pid = _db_mod.create_playlist("P", sort_mode="pinned_slots")
+        _db_mod.set_plex_rating_key(pid, "pl")
+        _db_mod.add_shows(pid, [{"rating_key": k, "plex_rating_key": k, "title": k} for k in ("1", "2")])
+        ajax = {"X-Linearr-Ajax": "1"}
+        pins = {"slot_count": "2", "pin_slot_1": "1", "pin_order_1": "0",
+                "pin_slot_2": "2", "pin_order_2": "0"}
+
+        good = client.post(f"/playlist/{pid}/pins", data=pins, headers=ajax).get_json()
+        check("failure note: a clean save has no warning",
+              good["warning"] is False and good["message"] == "Pinned slots saved.", f"got {good}")
+
+        before = fake.calls
+        view = _svc.get_playlist_view(pid, with_pin_counts=True)
+        check("pin count cache: the page reuses totals from the rebuild",
+              fake.calls == before and [s["episode_count"] for s in view.shows] == [3, 3],
+              f"got {fake.calls - before} fetches")
+        _db_mod.set_excluded_episodes(pid, "1", {(1, 1)})
+        view = _svc.get_playlist_view(pid, with_pin_counts=True)
+        check("pin count cache: an edited show is counted again",
+              [s["episode_count"] for s in view.shows] == [2, 3] and fake.calls == before + 1)
+
+        fake.fail = True
+        bad = client.post(f"/playlist/{pid}/pins", data=pins, headers=ajax).get_json()
+        check("failure note: a failed rebuild names the backend",
+              bad["ok"] and bad["warning"] and "Plex couldn't be updated" in bad["message"], f"got {bad}")
+        sync = client.post(f"/playlist/{pid}/sync", headers=ajax).get_json()
+        check("failure note: a failed sync never says up to date",
+              sync["warning"] and "up to date" not in sync["message"], f"got {sync}")
+        client.post(f"/playlist/{pid}/weight", data={"show": "1", "weight": "2"})
+        with client.session_transaction() as sess:
+            flashes = sess.get("_flashes", [])
+        check("failure note: redirecting routes flash a warning",
+              [c for c, _m in flashes] == ["ok", "warning"], f"got {flashes}")
+        check("failure note: nothing is tracked outside a request", not _svc.take_backend_problems())
+        _svc._note_backend_failure("plex")
+        check("failure note: the scheduler does not collect failures", not _svc.take_backend_problems())
+    finally:
+        _db_mod.DB_PATH, _svc.get_client = orig
+        _svc._count_cache.clear()
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def test_franchise_sync_leaves_playlist_alone_when_library_is_unreadable():
+    import service as _svc
+
+    replaced = []
+
+    class _Client:
+        def __init__(self, mode):
+            self.mode = mode
+
+        def list_all_movies(self):
+            if self.mode == "error":
+                raise RuntimeError("timeout")
+            return []
+
+        def list_all_shows(self):
+            return []
+
+        def get_playlist_items(self, pl_id):
+            return [PlaylistItem("a", "s", 1, 1)]
+
+        def replace_playlist_items(self, pl_id, ordered):
+            replaced.append(list(ordered))
+
+    row = {"id": 7, "name": "F", "auto_sync": 1, "franchise_definition_id": 1,
+           "pruning_enabled": 0, "backend": "plex"}
+    item = {"id": 1, "item_type": "movie", "title": "A", "year": 2000, "tmdb_id": None,
+            "imdb_id": None, "tvdb_id": None}
+    stubs = {
+        (_svc.db, "get_playlist"): lambda pid: row,
+        (_svc.db, "list_franchise_items"): lambda i: [item],
+        (_svc.db, "list_franchise_match_state"): lambda i: {},
+        (_svc.db, "upsert_franchise_match_state"): lambda **k: None,
+        (_svc, "_build_backend_ordered_keys"): lambda *a, **k: [],
+        (_svc, "_apply_franchise_poster"): lambda row: None,
+    }
+    saved = {key: getattr(*key) for key in stubs}
+    saved_clients = _svc._clients_for_playlist
+    try:
+        for (mod, name), fn in stubs.items():
+            setattr(mod, name, fn)
+        for mode in ("error", "empty"):
+            _svc._clients_for_playlist = lambda row, m=mode: [("plex", _Client(m), "pl")]
+            _svc.start_failure_tracking()
+            _svc.sync_franchise_playlist(7, force=True)
+            check(f"franchise sync: {mode} library does not empty the playlist", replaced == [])
+            check(f"franchise sync: {mode} library is reported",
+                  _svc.take_backend_problems().failed == ["plex"])
+    finally:
+        _svc.stop_failure_tracking()
+        _svc._clients_for_playlist = saved_clients
+        for (mod, name), fn in saved.items():
+            setattr(mod, name, fn)
+
+
+class _Library:
+    """An in-memory media server: shows with episodes, and one playlist."""
+
+    def __init__(self, shows):
+        self.shows = {s.rating_key: s for s in shows}
+        self.items = []
+        self.down = False       # every episode request errors
+        self.list_empty = False
+        self.writes = 0
+
+    def episodes_for_show(self, rk, **kwargs):
+        from media_client import EpisodeRef, ShowNotFoundError
+        if self.down:
+            raise RuntimeError("HTTP 503")
+        if rk not in self.shows:
+            raise ShowNotFoundError(rk)
+        return [EpisodeRef(f"{rk}-{n}", rk, rk, 1, n, f"E{n}", 0, 0)
+                for n in (1, 2, 3)]
+
+    def list_all_shows(self):
+        return [] if self.list_empty else list(self.shows.values())
+
+    def get_show_summary(self, rk):
+        return self.shows[rk]
+
+    def list_playlist_episodes(self, pl_id):
+        return list(self.items)
+
+    def get_playlist_items(self, pl_id):
+        return list(self.items)
+
+    def _set(self, keys):
+        self.writes += 1
+        self.items = [PlaylistItem(k, k.split("-")[0], 1, int(k.split("-")[1]))
+                      for k in keys]
+
+    def replace_playlist_items(self, pl_id, keys):
+        self._set(keys)
+
+    def add_items_to_playlist(self, pl_id, keys):
+        self._set([i.rating_key for i in self.items] + list(keys))
+
+    def remove_items_from_playlist(self, pl_id, keys):
+        self._set([i.rating_key for i in self.items if i.rating_key not in set(keys)])
+
+
+def _summary(rk, title, year=2001, tvdb=None):
+    from media_client import ShowSummary
+    return ShowSummary(rating_key=rk, title=title, year=year, thumb=None, library="TV",
+                       tvdb_id=tvdb)
+
+
+def _with_library(fn, backends=("plex",), mode="rotation", shows=None):
+    """Run fn(playlist_id, {backend: _Library}) against a temporary database."""
+    import os
+    import tempfile
+    import db as _db_mod
+    import service as _svc
+    libs = {
+        be: _Library(shows or [_summary("1", "Alpha", tvdb="11"), _summary("2", "Beta", tvdb="22")])
+        for be in backends
+    }
+    saved = (_db_mod.DB_PATH, _svc._clients_for_playlist, _svc._client_for)
+    tmp = tempfile.mktemp(suffix=".db")
+    try:
+        _db_mod.DB_PATH = tmp
+        _db_mod.init_db()
+        pid = _db_mod.create_playlist("P", sort_mode=mode, backend=",".join(backends))
+        _db_mod.add_shows(pid, [
+            {"rating_key": k, "title": title,
+             **{f"{be}_show_item_id": k for be in backends}}
+            for k, title in (("1", "Alpha"), ("2", "Beta"))
+        ])
+        _svc._clients_for_playlist = lambda row: [(be, lib, "pl") for be, lib in libs.items()]
+        _svc._client_for = lambda be: libs[be]
+        _svc.start_failure_tracking()
+        fn(pid, libs)
+    finally:
+        _svc.stop_failure_tracking()
+        _db_mod.DB_PATH, _svc._clients_for_playlist, _svc._client_for = saved
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def _shows_in(lib):
+    return {i.show_rating_key for i in lib.items}
+
+
+def test_deleted_show_is_skipped_and_the_rest_still_syncs():
+    import db as _db_mod
+    import service as _svc
+
+    def run(pid, libs):
+        lib = libs["plex"]
+        _svc.sync_playlist(pid, force=True)
+        check("missing show: both shows sync first", _shows_in(lib) == {"1", "2"})
+        _svc.take_backend_problems()
+        gone = lib.shows.pop("2")
+        _svc.sync_playlist(pid, force=True)
+        check("missing show: the other show still syncs", _shows_in(lib) == {"1"})
+        p = _svc.take_backend_problems()
+        check("missing show: reported by name, as new",
+              p.not_found == [{"title": "Beta", "backend": "plex", "new": True}] and not p.failed)
+        row = {r["show_title"]: r for r in _db_mod.list_shows(pid)}
+        check("missing show: stays in the playlist, marked", row["Beta"]["not_found_on"] == "plex")
+        check("missing show: others aren't marked", row["Alpha"]["not_found_on"] == "")
+        _svc.sync_playlist(pid, force=True)
+        check("missing show: second sync isn't new",
+              [i["new"] for i in _svc.take_backend_problems().not_found] == [False])
+        lib.shows["2"] = gone
+        _svc.sync_playlist(pid, force=True)
+        check("missing show: comes back when the id works again", _shows_in(lib) == {"1", "2"})
+        row = {r["show_title"]: r for r in _db_mod.list_shows(pid)}
+        check("missing show: mark is cleared", row["Beta"]["not_found_on"] == "")
+
+    for mode in ("rotation", "pinned_slots", "rotation_slots"):
+        _with_library(run, mode=mode)
+
+
+def test_readded_show_is_relinked():
+    import db as _db_mod
+    import service as _svc
+
+    def run(pid, libs):
+        lib = libs["plex"]
+        _svc.sync_playlist(pid, force=True)  # records provider ids
+        del lib.shows["2"]
+        lib.shows["9"] = _summary("9", "Beta: Renamed", tvdb="22")
+        _svc.take_backend_problems()
+        _svc.sync_playlist(pid, force=True)
+        check("relink: found by provider id under the new id", _shows_in(lib) == {"1", "9"})
+        check("relink: nothing to report", not _svc.take_backend_problems())
+        rows = _db_mod.list_shows(pid)
+        check("relink: new id saved on the same row",
+              [(r["show_rating_key"], r["plex_show_item_id"]) for r in rows]
+              == [("1", "1"), ("2", "9")])
+
+    _with_library(run)
+
+
+def test_genre_sync_relinks_instead_of_adding_twice():
+    import db as _db_mod
+    import service as _svc
+
+    def run(pid, libs):
+        lib = libs["plex"]
+        with _db_mod.connection() as conn:
+            conn.execute("UPDATE managed_playlists SET playlist_type='genre', "
+                         "genre_filter='Drama' WHERE id = ?", (pid,))
+        lib.list_shows_by_genres = lambda genres: list(lib.shows.values())
+        _svc.sync_playlist(pid, force=True)
+        _db_mod.set_plex_show_item_id(pid, "2", "2")
+        del lib.shows["2"]
+        lib.shows["9"] = _summary("9", "Beta", tvdb="22")
+        lib.shows["10"] = _summary("10", "Gamma", tvdb="33")
+        _svc.sync_playlist(pid, force=True)
+        rows = [(r["show_title"], r["plex_show_item_id"]) for r in _db_mod.list_shows(pid)]
+        check("genre relink: one row per show, new shows still join",
+              sorted(rows) == [("Alpha", "1"), ("Beta", "9"), ("Gamma", "10")], str(rows))
+
+    _with_library(run)
+
+
+def test_missing_show_can_be_linked_by_hand():
+    import db as _db_mod
+    import service as _svc
+
+    def run(pid, libs):
+        lib = libs["plex"]
+        _svc.sync_playlist(pid, force=True)
+        cfg = _svc._config_from_row(_db_mod.list_shows(pid)[1])
+        check("hand link: count is remembered", _svc._recent_count(cfg, "plex") == 3)
+        del lib.shows["2"]
+        lib.shows["9"] = _summary("9", "Different title", tvdb="99")
+        _svc.sync_playlist(pid, force=True)
+        check("hand link: a missing show's old count is dropped",
+              _svc._recent_count(cfg, "plex") is None)
+        check("hand link: no automatic match", _shows_in(lib) == {"1"})
+        _svc.link_show_backend(pid, "2", "plex", "9")
+        row = _db_mod.list_shows(pid)[1]
+        check("hand link: new id is used and the mark is cleared",
+              _shows_in(lib) == {"1", "9"} and row["plex_show_item_id"] == "9"
+              and row["not_found_on"] == "")
+
+    _with_library(run, mode="pinned_slots")
+
+
+def test_relink_uses_the_other_backends_ids():
+    import service as _svc
+
+    def run(pid, libs):
+        # Never synced while healthy, so no stored ids: Plex supplies them.
+        jf = libs["jellyfin"]
+        del jf.shows["2"]
+        jf.shows["9"] = _summary("9", "Other name", tvdb="22")
+        _svc.sync_playlist(pid, force=True)
+        check("relink: ids come from the other backend", _shows_in(jf) == {"1", "9"})
+        check("relink: the other backend is untouched", _shows_in(libs["plex"]) == {"1", "2"})
+
+    _with_library(run, backends=("plex", "jellyfin"))
+
+
+def test_find_replacement_refuses_to_guess():
+    import service as _svc
+
+    def cfg(ids=None, year=None):
+        return _svc.ShowConfig(rating_key="2", title="Beta", provider_ids=ids, year=year)
+
+    f = _svc._find_replacement
+    same = [_summary("9", "Beta", 2001)]
+    check("replacement: title and year match", f(cfg(year=2001), same, set()) == "9")
+    check("replacement: title alone isn't enough", f(cfg(), same, set()) is None)
+    check("replacement: different year is rejected", f(cfg(year=1999), same, set()) is None)
+    check("replacement: a conflicting provider id is rejected",
+          f(cfg({("tvdb", "22")}, 2001), [_summary("9", "Beta", 2001, tvdb="33")], set()) is None)
+    two = [_summary("8", "Beta", 2001), _summary("9", "Beta", 2001)]
+    check("replacement: two matches is no match", f(cfg(year=2001), two, set()) is None)
+    check("replacement: an id already in the playlist is skipped",
+          f(cfg(year=2001), same, {"9"}) is None)
+
+
+def test_library_problems_leave_the_playlist_alone():
+    import service as _svc
+
+    def run(pid, libs):
+        lib = libs["plex"]
+        _svc.sync_playlist(pid, force=True)
+        before, writes = [i.rating_key for i in lib.items], lib.writes
+        shows = dict(lib.shows)
+        _svc.take_backend_problems()
+
+        lib.shows = {"7": _summary("7", "Unrelated")}
+        _svc.sync_playlist(pid, force=True)
+        check("library problem: every show missing writes nothing", lib.writes == writes)
+        check("library problem: every show missing is reported",
+              _svc.take_backend_problems().none_found == ["plex"])
+
+        lib.shows = {"1": shows["1"]}
+        lib.list_empty = True
+        _svc.sync_playlist(pid, force=True)
+        check("library problem: an empty listing writes nothing", lib.writes == writes)
+        check("library problem: an empty listing is a failure",
+              _svc.take_backend_problems().failed == ["plex"])
+
+        lib.shows, lib.list_empty, lib.down = shows, False, True
+        _svc.sync_playlist(pid, force=True)
+        check("library problem: a server error writes nothing", lib.writes == writes)
+        check("library problem: a server error is a failure",
+              _svc.take_backend_problems().failed == ["plex"])
+        check("library problem: playlist unchanged",
+              [i.rating_key for i in lib.items] == before)
+
+    _with_library(run)
+
+
+def test_clients_report_a_missing_show():
+    import emby_client as _ec
+    import jellyfin_client as _jc
+    import plex_client as _pc
+    from media_client import ShowNotFoundError
+    from plexapi.exceptions import NotFound
+
+    class _Resp:
+        ok, status_code = False, 404
+
+    for name, cls in (("jellyfin", _jc.JellyfinClient), ("emby", _ec.EmbyClient)):
+        class _C(cls):
+            _user_id = "u"
+
+            def __init__(self):
+                pass
+
+            def _ensure_authenticated(self):
+                pass
+
+            def _request(self, *a, **k):
+                return _Resp()
+        try:
+            _C().episodes_for_show("x", strict=True)
+            raised = False
+        except ShowNotFoundError:
+            raised = True
+        check(f"{name}: a 404 is a missing show", raised)
+        check(f"{name}: non-strict callers still get []", _C().episodes_for_show("x") == [])
+
+    class _P(_pc.PlexClient):
+        error = NotFound("gone")
+
+        def __init__(self):
+            pass
+
+        def _get_show(self, rk):
+            raise self.error
+
+    try:
+        _P().episodes_for_show("5")
+        raised = None
+    except Exception as exc:
+        raised = type(exc)
+    check("plex: NotFound is a missing show", raised is ShowNotFoundError)
+    _P.error = ConnectionError("down")
+    try:
+        _P().episodes_for_show("5")
+        raised = None
+    except Exception as exc:
+        raised = type(exc)
+    check("plex: a connection error is not a missing show", raised is ConnectionError)
+
+
+def test_missing_show_message():
+    import app as _app
+    import service as _svc
+
+    def nf(*titles, new=True):
+        return _svc.BackendProblems(
+            not_found=[{"title": t, "backend": "plex", "new": new} for t in titles])
+
+    note = _app._backend_problem_note
+    check("missing note: names the show",
+          note(nf("Beta")) == "Beta wasn't found on Plex, so it was skipped.")
+    check("missing note: long lists are shortened",
+          note(nf("A", "B", "C", "D", "E"))
+          == "A, B, C and 2 more weren't found on Plex, so they were skipped.")
+    check("missing note: known missing shows aren't repeated", note(nf("Beta", new=False)) == "")
+    every = nf("Beta")
+    every.none_found = ["plex"]
+    check("missing note: all missing says the playlist was left alone",
+          note(every) == "None of this playlist's shows were found on Plex, "
+                         "so the playlist there was left alone.")
 
 
 def main() -> int:

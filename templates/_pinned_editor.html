@@ -1,7 +1,8 @@
 {# Pinned Slots editor. Expects pin_groups (list of lists of show dicts) and
    pin_count. pin_embedded means the parent form already posts slot_count;
    otherwise this partial owns the form. Each show dict has key, title,
-   episodes, and optional seasons (for the create page to recount). #}
+   episodes, index (playlist position), unknown (the count lookup failed),
+   and optional seasons (for the create page to recount). #}
 {% set pin_embedded = pin_embedded|default(false) %}
 {% set pin_ns = namespace(max=1) %}
 {% for group in pin_groups %}
@@ -25,6 +26,20 @@
     </div>
     {% endif %}
 
+    <div class="pin-suggest" data-suggest-url="{{ url_for('suggest_pins') }}">
+      <button type="button" class="btn btn-sm" data-pin-suggest>Suggest slots</button>
+      <label>
+        <input type="checkbox" data-pin-auto> Choose the slot count for me
+      </label>
+      <label data-pin-tolerance-wrap hidden>
+        Within
+        <input type="number" data-pin-tolerance min="0" max="100" step="1" value="10" class="number-input">
+        % of the longest show
+      </label>
+      <button type="button" class="btn btn-sm" data-pin-undo hidden>Undo</button>
+      <p class="hint pin-suggest-status" data-pin-status role="status">Balances episode totals across the slots. Nothing is saved until you {{ 'create the playlist' if pin_embedded else 'save' }}.</p>
+    </div>
+
     <p class="pin-note hint" data-pin-note hidden>
       Shows from removed slots moved into the shortest remaining slot. Save to keep that.
     </p>
@@ -47,7 +62,7 @@
         </div>
         <p class="pin-chart-caption">
           {% if group %}
-            {% for show in group %}{{ show.title }} ({{ show.episodes }}){% if not loop.last %} · {% endif %}{% endfor %}
+            {% for show in group %}{{ show.title }} ({{ '?' if show.unknown else show.episodes }}){% if not loop.last %} · {% endif %}{% endfor %}
           {% else %}
             Empty — skipped during playback
           {% endif %}
@@ -67,12 +82,15 @@
           <ol class="pin-cards">
             {% for show in group %}
               <li class="pin-card" data-key="{{ show.key }}" data-episodes="{{ show.episodes }}"
-                  {% if show.seasons %}data-seasons="{{ show.seasons|tojson|e }}"{% endif %}>
+                  data-index="{{ show.index|default(0) }}"
+                  {% if show.unknown %}data-unknown="1"{% endif %}
+                  {# tojson leaves double quotes alone, so this must be single-quoted. #}
+                  {% if show.seasons %}data-seasons='{{ show.seasons|tojson }}'{% endif %}>
                 <input type="hidden" name="pin_slot_{{ show.key }}" value="{{ slot_number }}" data-pin-slot>
                 <input type="hidden" name="pin_order_{{ show.key }}" value="{{ loop.index0 }}" data-pin-order>
                 <div class="pin-card-main">
                   <span class="pin-card-title">{{ show.title }}</span>
-                  <span class="pin-card-eps" data-pin-eps>{{ show.episodes }} ep{{ '' if show.episodes == 1 else 's' }}</span>
+                  <span class="pin-card-eps" data-pin-eps>{% if show.unknown %}count unavailable{% else %}{{ show.episodes }} ep{{ '' if show.episodes == 1 else 's' }}{% endif %}</span>
                 </div>
                 <div class="pin-card-controls">
                   <button type="button" class="btn btn-icon" data-pin-move-dir="up" title="Move earlier in this slot" aria-label="Move {{ show.title }} earlier">▲</button>
@@ -195,7 +213,7 @@
         cap.className = 'pin-chart-caption';
         var bits = cards(col).map(function (card) {
           var title = card.querySelector('.pin-card-title');
-          return (title ? title.textContent : 'Show') + ' (' + episodesOf(card) + ')';
+          return (title ? title.textContent : 'Show') + ' (' + (card.dataset.unknown ? '?' : episodesOf(card)) + ')';
         });
         cap.textContent = bits.length ? bits.join(' · ') : 'Empty — skipped during playback';
         chart.appendChild(cap);
@@ -302,6 +320,112 @@
       applyCount(externalCount.value);
     });
   }
+
+  // ---- Suggest slots: proposes a layout in the editor, never saves it ----
+  var suggestBox = editor.querySelector('[data-suggest-url]');
+  var suggestBtn = editor.querySelector('[data-pin-suggest]');
+  var undoBtn = editor.querySelector('[data-pin-undo]');
+  var autoBox = editor.querySelector('[data-pin-auto]');
+  var toleranceInput = editor.querySelector('[data-pin-tolerance]');
+  var statusEl = editor.querySelector('[data-pin-status]');
+  var defaultStatus = statusEl.textContent;
+  var undoState = null;
+
+  function currentLayout() {
+    var layout = [];
+    columns().forEach(function (col, si) {
+      cards(col).forEach(function (card, oi) {
+        layout.push({ key: card.dataset.key, slot: si + 1, order: oi });
+      });
+    });
+    return { slot_count: columns().length, layout: layout };
+  }
+
+  function applyLayout(state) {
+    var byKey = {};
+    editor.querySelectorAll('.pin-card').forEach(function (card) { byKey[card.dataset.key] = card; });
+    while (columns().length < state.slot_count) addColumn();
+    var cols = columns();
+    state.layout.slice().sort(function (a, b) {
+      return a.slot - b.slot || a.order - b.order;
+    }).forEach(function (item) {
+      var card = byKey[item.key];
+      if (card) cols[item.slot - 1].querySelector('.pin-cards').appendChild(card);
+    });
+    // Every card has a place in the layout, so the extra columns are empty.
+    cols.slice(state.slot_count).forEach(function (col) { col.remove(); });
+    var input = editor.querySelector('[data-pin-count]') || externalCount;
+    if (input) input.value = String(state.slot_count);
+    var note = editor.querySelector('[data-pin-note]');
+    if (note) note.hidden = true;
+    setSelects(state.slot_count);
+    refresh(true);
+  }
+
+  function toleranceValue() {
+    var n = parseInt(toleranceInput.value, 10);
+    n = isNaN(n) ? 10 : Math.max(0, Math.min(100, n));
+    // An out-of-range number would block the surrounding form's submit.
+    toleranceInput.value = String(n);
+    return n;
+  }
+
+  function suggest() {
+    if (suggestBtn.disabled) return;
+    // Ties keep playlist order, not the order currently on screen, so asking
+    // twice gives the same answer.
+    var all = Array.prototype.slice.call(editor.querySelectorAll('.pin-card'));
+    all.sort(function (a, b) { return Number(a.dataset.index) - Number(b.dataset.index); });
+    var payload = {
+      slot_count: columns().length,
+      auto: autoBox.checked,
+      tolerance: toleranceValue(),
+      shows: all.map(function (card) {
+        return {
+          key: card.dataset.key,
+          episodes: card.dataset.unknown ? null : episodesOf(card),
+          slot: parseInt(card.querySelector('[data-pin-slot]').value, 10) || null
+        };
+      })
+    };
+    suggestBtn.disabled = true;
+    fetch(suggestBox.dataset.suggestUrl, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).then(function (resp) {
+      return resp.json();
+    }).then(function (data) {
+      statusEl.textContent = data.message;
+      if (!data.ok) return;
+      undoState = currentLayout();
+      applyLayout(data);
+      undoBtn.hidden = false;
+    }).catch(function () {
+      statusEl.textContent = 'Could not get a suggestion. Reload the page and try again.';
+    }).then(function () {
+      suggestBtn.disabled = false;
+    });
+  }
+
+  suggestBtn.addEventListener('click', suggest);
+  undoBtn.addEventListener('click', function () {
+    if (!undoState) return;
+    applyLayout(undoState);
+    undoState = null;
+    undoBtn.hidden = true;
+    statusEl.textContent = defaultStatus;
+  });
+  autoBox.addEventListener('change', function () {
+    editor.querySelector('[data-pin-tolerance-wrap]').hidden = !autoBox.checked;
+  });
+  toleranceInput.addEventListener('change', toleranceValue);
+  toleranceInput.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    suggest();
+  });
 
   function recountCard(card) {
     if (!card.dataset.seasons) return;
