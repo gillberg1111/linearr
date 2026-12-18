@@ -34,7 +34,7 @@
       <div class="sort-mode-bar">
         <span class="sort-mode-label">Episode order</span>
         <div class="sort-mode-content">
-          <div class="pill-toggle pill-toggle-6">
+          <div class="pill-toggle pill-toggle-7">
             <label class="pill {% if sort_mode == 'rotation' %}is-active{% endif %}">
               <input type="radio" name="sort_mode" value="rotation"
                      {% if sort_mode == 'rotation' %}checked{% endif %}>
@@ -44,6 +44,11 @@
               <input type="radio" name="sort_mode" value="rotation_slots"
                      {% if sort_mode == 'rotation_slots' %}checked{% endif %}>
               <span>Rolling Slots</span>
+            </label>
+            <label class="pill {% if sort_mode == 'pinned_slots' %}is-active{% endif %}">
+              <input type="radio" name="sort_mode" value="pinned_slots"
+                     {% if sort_mode == 'pinned_slots' %}checked{% endif %}>
+              <span>Pinned</span>
             </label>
             <label class="pill {% if sort_mode == 'rotation_blocks' %}is-active{% endif %}">
               <input type="radio" name="sort_mode" value="rotation_blocks"
@@ -75,6 +80,8 @@
               Block scheduling: N episodes of Show A, then N of Show B, then back to A.
             {% elif sort_mode == 'rotation_slots' %}
               The first N shows stay in rotation. When one runs out, the next show in the list takes that same slot.
+            {% elif sort_mode == 'pinned_slots' %}
+              Each slot plays its shows back to back. Playback alternates across the slots. Empty slots are skipped.
             {% elif sort_mode == 'shuffle_chronological' %}
               Random sequence, but each show's episodes stay in chronological order and same-show consecutive plays are avoided. The shuffle order is fixed until you hit Reshuffle on the playlist page.
             {% else %}
@@ -95,13 +102,25 @@
       </div>
 
       <div class="sort-mode-bar mode-slot-count"
-           {% if sort_mode != 'rotation_slots' %}hidden{% endif %}>
+           {% if sort_mode != 'rotation_slots' and sort_mode != 'pinned_slots' %}hidden{% endif %}>
         <label class="sort-mode-label" for="slotCountInput">Slot count</label>
         <input type="number" name="slot_count" id="slotCountInput"
                min="1" max="50" step="1"
                value="{{ slot_count or 4 }}" class="number-input">
-        <span class="hint">Shows in rotation at once. The rest wait and fill a slot when one finishes.</span>
+        <span class="hint" id="slotCountHint">
+          {% if sort_mode == 'pinned_slots' %}
+            How many slots to rotate through. Assign shows in the editor below.
+          {% else %}
+            Shows in rotation at once. The rest wait and fill a slot when one finishes.
+          {% endif %}
+        </span>
       </div>
+
+      {% set pin_shows = pin_show_dicts(show_keys, meta, configs) %}
+      {% set pin_groups = group_pinned_shows(pin_shows, slot_count or 4) %}
+      {% set pin_count = slot_count or 4 %}
+      {% set pin_embedded = true %}
+      {% include "_pinned_editor.html" %}
 
       {# ── Options: Push to | Episode filter | Auto-update ─────────────── #}
       <div class="sort-mode-bar options-bar">
@@ -169,7 +188,7 @@
       <input type="hidden" name="auto_sync" value="{{ '1' if auto_sync else '' }}">
       <p class="hint sort-mode-inherited">
         Inherits the playlist's settings:
-        <strong>{{ {'air_date': 'Air Date', 'rotation_slots': 'Rolling Slots', 'rotation_blocks': 'Blocks', 'rotation_weighted': 'Weighted', 'shuffle_chronological': 'Shuffle'}.get(sort_mode, 'Rotation') }}</strong>
+        <strong>{{ {'air_date': 'Air Date', 'rotation_slots': 'Rolling Slots', 'pinned_slots': 'Pinned Slots', 'rotation_blocks': 'Blocks', 'rotation_weighted': 'Weighted', 'shuffle_chronological': 'Shuffle'}.get(sort_mode, 'Rotation') }}</strong>
         {% if unwatched_only %}· <strong>Unwatched only</strong>{% endif %}
         {% if not auto_sync %}· <strong>Auto-update off</strong>{% endif %}.
         Change from the playlist page.
@@ -518,6 +537,7 @@
         rotation_weighted: 'Per-show ratios: take Show A\'s weight items, then Show B\'s weight items, then back to A. Set weights below.',
         rotation_blocks: 'Block scheduling: N episodes of Show A, then N of Show B, then back to A.',
         rotation_slots: 'The first N shows stay in rotation. When one runs out, the next show in the list takes that same slot.',
+        pinned_slots: 'Each slot plays its shows back to back. Playback alternates across the slots. Empty slots are skipped.',
         air_date: 'Chronological across every show. Multi-part crossovers stay aligned via Part 1/2/3 detection. Show order is the tiebreaker.',
         shuffle_chronological: 'Random sequence, but each show\'s episodes stay in chronological order and same-show consecutive plays are avoided. The shuffle order is fixed until you hit Reshuffle on the playlist page.',
       };
@@ -530,7 +550,21 @@
         const blockBar = document.querySelector('.mode-block-size');
         if (blockBar) blockBar.hidden = (mode !== 'rotation_blocks');
         const slotBar = document.querySelector('.mode-slot-count');
-        if (slotBar) slotBar.hidden = (mode !== 'rotation_slots');
+        if (slotBar) slotBar.hidden = (mode !== 'rotation_slots' && mode !== 'pinned_slots');
+        const slotHint = document.getElementById('slotCountHint');
+        if (slotHint) {
+          slotHint.textContent = mode === 'pinned_slots'
+            ? 'How many slots to rotate through. Assign shows in the editor below.'
+            : 'Shows in rotation at once. The rest wait and fill a slot when one finishes.';
+        }
+        const pinEditor = document.getElementById('pinEditor');
+        if (pinEditor) {
+          pinEditor.hidden = (mode !== 'pinned_slots');
+          const countInput = document.getElementById('slotCountInput');
+          if (!pinEditor.hidden && countInput) {
+            countInput.dispatchEvent(new Event('change'));
+          }
+        }
         document.querySelectorAll('.weight-control').forEach((el) => {
           el.hidden = (mode !== 'rotation_weighted');
         });
@@ -547,6 +581,8 @@
       if (blockInput) blockInput.addEventListener('change', scheduleUpdate);
       const slotInput = document.getElementById('slotCountInput');
       if (slotInput) slotInput.addEventListener('change', scheduleUpdate);
+      const pinEditorEl = document.getElementById('pinEditor');
+      if (pinEditorEl) pinEditorEl.addEventListener('pin-layout-changed', scheduleUpdate);
       document.querySelectorAll('input[name^="weight_"]').forEach((el) => {
         el.addEventListener('change', scheduleUpdate);
       });
@@ -701,6 +737,7 @@
         const hidden = section.querySelector('.exclude-state');
         hidden.value = Array.from(excluded).sort().join(',');
         setSummary(section, excluded.size);
+        hidden.dispatchEvent(new Event('change', { bubbles: true }));
         scheduleUpdate();
       }
 

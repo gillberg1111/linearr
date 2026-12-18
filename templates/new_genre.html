@@ -100,10 +100,11 @@
     <div class="sort-mode-bar">
       <span class="sort-mode-label">Episode order</span>
       <div class="sort-mode-content">
-        <div class="pill-toggle pill-toggle-6">
+        <div class="pill-toggle pill-toggle-7">
           {% for value, label in [
             ('rotation', 'Rotation'),
             ('rotation_slots', 'Rolling Slots'),
+            ('pinned_slots', 'Pinned'),
             ('rotation_blocks', 'Blocks'),
             ('rotation_weighted', 'Weighted'),
             ('air_date', 'Air Date'),
@@ -125,12 +126,18 @@
                  value="{{ prev_block_size or 2 }}" class="number-input" style="width:64px">
           <span class="hint">episodes per show before rotating.</span>
         </div>
-        <div class="sort-inline-row" id="genreSlotRow" {% if prev_sort_mode != 'rotation_slots' %}hidden{% endif %}>
+        <div class="sort-inline-row" id="genreSlotRow" {% if prev_sort_mode != 'rotation_slots' and prev_sort_mode != 'pinned_slots' %}hidden{% endif %}>
           <label class="sort-mode-label" for="genreSlotCountInput" style="text-transform:none;font-size:0.82rem">Slot count</label>
           <input type="number" name="slot_count" id="genreSlotCountInput"
                  min="1" max="50" step="1"
                  value="{{ prev_slot_count or 4 }}" class="number-input" style="width:64px">
-          <span class="hint">shows in rotation. The rest wait and fill a slot when one finishes.</span>
+          <span class="hint" id="genreSlotHint">
+            {% if prev_sort_mode == 'pinned_slots' %}
+              Slots to rotate through. New shows land in the shortest slot; arrange them on the playlist page.
+            {% else %}
+              shows in rotation. The rest wait and fill a slot when one finishes.
+            {% endif %}
+          </span>
         </div>
         {# Weighted note — shown inline when Weighted mode is selected #}
         <div class="sort-inline-row" id="genreWeightRow" {% if prev_sort_mode != 'rotation_weighted' %}hidden{% endif %}>
@@ -280,6 +287,7 @@
     var SORT_HINTS = {
       rotation:              'Round-robin: Show A → Show B → Show A → … Air date is ignored.',
       rotation_slots:        'The first N shows stay in rotation. When one runs out, the next matched show takes that same slot.',
+      pinned_slots:          'You choose each show\'s slot. Shows in a slot play back to back, and playback alternates across slots. New matches land in the shortest slot.',
       rotation_blocks:       'Block scheduling: N episodes per show before rotating to the next.',
       rotation_weighted:     'Weighted rotation — shows play more or less often based on their weight. Set weights after creation.',
       air_date:              'Chronological by air date across all matched shows.',
@@ -326,13 +334,19 @@
     function applySortMode() {
       var checked = document.querySelector('input[name="sort_mode"]:checked');
       var mode = checked ? checked.value : 'rotation';
-      document.querySelectorAll('.pill-toggle.pill-toggle-6 .pill').forEach(function(p) {
+      document.querySelectorAll('.pill-toggle.pill-toggle-7 .pill').forEach(function(p) {
         var r = p.querySelector('input[name="sort_mode"]');
         if (r) p.classList.toggle('is-active', r.checked);
       });
       if (sortHint)  sortHint.textContent  = SORT_HINTS[mode] || '';
       if (blockRow)  blockRow.hidden  = (mode !== 'rotation_blocks');
-      if (slotRow)   slotRow.hidden   = (mode !== 'rotation_slots');
+      if (slotRow)   slotRow.hidden   = (mode !== 'rotation_slots' && mode !== 'pinned_slots');
+      var slotHint = document.getElementById('genreSlotHint');
+      if (slotHint) {
+        slotHint.textContent = mode === 'pinned_slots'
+          ? 'Slots to rotate through. New shows land in the shortest slot; arrange them on the playlist page.'
+          : 'shows in rotation. The rest wait and fill a slot when one finishes.';
+      }
       if (weightRow) weightRow.hidden = (mode !== 'rotation_weighted');
       // Show/hide per-show weight fields in matched list
       document.querySelectorAll('.show-weight-control').forEach(function(el) {
@@ -463,6 +477,43 @@
       return items;
     }
 
+    function pinnedItems(shows, slotCount, N) {
+      var n = Math.max(1, slotCount || 4);
+      var lengths = shows.map(function(_, i) { return 2 + (i % 4); });
+      var slots = [];
+      var totals = [];
+      for (var s = 0; s < n; s++) { slots.push([]); totals.push(0); }
+      shows.forEach(function(show, i) {
+        var best = 0;
+        for (var si = 1; si < n; si++) {
+          if (totals[si] < totals[best]) best = si;
+        }
+        slots[best].push(i);
+        totals[best] += lengths[i];
+      });
+      var queues = slots.map(function(members) {
+        var q = [];
+        members.forEach(function(i) {
+          for (var ep = 1; ep <= lengths[i]; ep++) q.push({ show: shows[i], ep: ep });
+        });
+        return q;
+      });
+      var cursors = queues.map(function() { return 0; });
+      var items = [];
+      while (items.length < N) {
+        var progressed = false;
+        for (var si = 0; si < n; si++) {
+          if (cursors[si] < queues[si].length) {
+            items.push(queues[si][cursors[si]++]);
+            progressed = true;
+            if (items.length >= N) break;
+          }
+        }
+        if (!progressed) break;
+      }
+      return items;
+    }
+
     function simulateOrder(shows, mode, blockSize, weights, slotCount) {
       if (!shows.length) return null;
       var N = 25;
@@ -481,6 +532,9 @@
       } else if (mode === 'rotation_slots') {
         note = 'Illustrative lengths. The first N shows rotate; a finished show is replaced by the next one in this list.';
         items = slotItems(shows, slotCount, N);
+      } else if (mode === 'pinned_slots') {
+        note = 'Illustrative lengths. Shows are seated in the shortest slot, then each slot plays straight through while the slots alternate. Arrange the real slots on the playlist page.';
+        items = pinnedItems(shows, slotCount, N);
       } else if (mode === 'rotation_blocks') {
         items = blockItems(shows, blockSize, N);
       }

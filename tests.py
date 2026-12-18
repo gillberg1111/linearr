@@ -760,8 +760,9 @@ def test_rebuild_tail_shuffle_drops_kept():
 def test_valid_sort_modes_constant():
     """VALID_SORT_MODES is the source of truth other modules import."""
     expected = {"rotation", "rotation_weighted", "rotation_blocks",
-                "air_date", "shuffle_chronological", "rotation_slots"}
-    check("rotation.VALID_SORT_MODES has all 6 modes",
+                "air_date", "shuffle_chronological", "rotation_slots",
+                "pinned_slots"}
+    check("rotation.VALID_SORT_MODES has all 7 modes",
           set(rotation.VALID_SORT_MODES) == expected, f"got {rotation.VALID_SORT_MODES}")
 
 
@@ -5409,6 +5410,814 @@ def test_rename_managed_playlist():
             _svc._clients_for_playlist = _orig_cl
     finally:
         _db_mod.DB_PATH = orig_path
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def _pin_keys(shows, n, assignments=None):
+    return [
+        r.rating_key
+        for r in rotation.interleave_pinned(shows, n, assignments)
+    ]
+
+
+def test_pinned_one_show_per_slot_matches_round_robin():
+    """N shows, one per slot, N slots: same sequence as plain rotation."""
+    shows = [_eps("A", 2), _eps("B", 4), _eps("C", 1), _eps("D", 3)]
+    assignments = [(1, 0), (2, 0), (3, 0), (4, 0)]
+    plain = [r.rating_key for r in rotation.interleave(shows)]
+    got = _pin_keys(shows, 4, assignments)
+    check("pinned: 1 show per slot matches rotation", got == plain, f"got {got}")
+    check("pinned: N above the show count still matches rotation",
+          _pin_keys(shows, 6, assignments) == plain, f"got {_pin_keys(shows, 6, assignments)}")
+
+
+def test_pinned_shows_in_a_slot_play_back_to_back():
+    """Slot 1 is A then C. Slot 2 is B. One episode per slot per round."""
+    shows = [_eps("A", 2), _eps("B", 3), _eps("C", 1)]
+    assignments = [(1, 0), (2, 0), (1, 1)]
+    got = _pin_keys(shows, 2, assignments)
+    expected = ["A-1-1", "B-1-1", "A-1-2", "B-1-2", "C-1-1", "B-1-3"]
+    check("pinned: slot queue is back to back, rounds alternate",
+          got == expected, f"got {got}")
+
+
+def test_pinned_within_slot_order_is_respected():
+    """A later pin_order plays after an earlier one, whatever the input order."""
+    shows = [_eps("C", 1), _eps("A", 1), _eps("B", 1)]
+    assignments = [(1, 2), (1, 0), (2, 0)]
+    got = _pin_keys(shows, 2, assignments)
+    check("pinned: within-slot order, not input order",
+          got == ["A-1-1", "B-1-1", "C-1-1"], f"got {got}")
+
+
+def test_pinned_empty_slot_is_skipped():
+    shows = [_eps("A", 2), _eps("B", 2)]
+    assignments = [(1, 0), (3, 0)]
+    got = _pin_keys(shows, 3, assignments)
+    check("pinned: empty middle slot is skipped",
+          got == ["A-1-1", "B-1-1", "A-1-2", "B-1-2"], f"got {got}")
+    check("pinned: every slot empty returns nothing",
+          rotation.interleave_pinned([[], []], 3, [(1, 0), (2, 0)]) == [])
+    check("pinned: no shows returns nothing",
+          rotation.interleave_pinned([], 4, None) == [])
+
+
+def test_pinned_finished_slot_shrinks_the_rotation():
+    shows = [_eps("A", 1), _eps("B", 3)]
+    got = _pin_keys(shows, 2, [(1, 0), (2, 0)])
+    check("pinned: a finished slot drops out",
+          got == ["A-1-1", "B-1-1", "B-1-2", "B-1-3"], f"got {got}")
+
+
+def test_pinned_unassigned_show_joins_the_shortest_slot():
+    """Fewest episodes wins. A tie goes to the lowest slot number, appended."""
+    shows = [_eps("A", 5), _eps("B", 2), _eps("C", 4), _eps("D", 1)]
+    # A in 1, B in 2. C and D are new, in that order.
+    assignments = [(1, 0), (2, 0), (None, None), (None, None)]
+    placed = rotation.place_pinned_shows([5, 2, 4, 1], assignments, 2)
+    check("pinned: first newcomer takes the shorter slot (2)",
+          placed[2][0] == 2, f"got {placed}")
+    check("pinned: newcomer is appended after the show already there",
+          placed[2][1] == 1, f"got {placed}")
+    # After C (4) joins slot 2, slot 2 has 6 and slot 1 has 5, so D joins slot 1.
+    check("pinned: next newcomer sees the updated totals",
+          placed[3][0] == 1, f"got {placed}")
+    # Equal totals: lowest slot number.
+    tied = rotation.place_pinned_shows([4, 4, 3], [(1, 0), (2, 0), (None, None)], 2)
+    check("pinned: tie breaks to the lowest slot", tied[2][0] == 1, f"got {tied}")
+
+
+def test_pinned_out_of_range_slot_is_reassigned():
+    """Lowering N below an assignment moves that show into a remaining slot."""
+    # Slot 1 has 10 episodes, slot 2 has 2. Slot 3's show must leave.
+    placed = rotation.place_pinned_shows(
+        [10, 2, 5],
+        [(1, 0), (2, 0), (3, 0)],
+        2,
+    )
+    check("pinned: in-range shows stay put when N drops",
+          placed[0] == (1, 0) and placed[1] == (2, 0), f"got {placed}")
+    check("pinned: removed slot's show joins the shortest remaining slot",
+          placed[2] == (2, 1), f"got {placed}")
+
+
+def test_pinned_slot_count_below_one_plays_as_one_queue():
+    shows = [_eps("A", 1), _eps("B", 2)]
+    got = _pin_keys(shows, 0, [(1, 0), (2, 0)])
+    check("pinned: N=0 clamps to one slot, back to back",
+          got == ["A-1-1", "B-1-1", "B-1-2"], f"got {got}")
+
+
+def test_pinned_removed_show_leaves_the_rest_in_order():
+    """The removed show is simply absent. Gaps in pin_order do not reshuffle."""
+    shows = [_eps("A", 1), _eps("C", 1), _eps("B", 1)]
+    assignments = [(1, 0), (1, 5), (2, 0)]
+    got = _pin_keys(shows, 2, assignments)
+    check("pinned: removed show, remaining slot order holds",
+          got == ["A-1-1", "B-1-1", "C-1-1"], f"got {got}")
+
+
+def test_pinned_new_episode_extends_the_show_inside_its_slot():
+    """A show that had ended grows inside its own queue, before the next show."""
+    shows = [_eps("A", 3), _eps("B", 1), _eps("C", 1)]
+    assignments = [(1, 0), (2, 0), (1, 1)]
+    got = _pin_keys(shows, 2, assignments)
+    expected = ["A-1-1", "B-1-1", "A-1-2", "A-1-3", "C-1-1"]
+    check("pinned: a new episode of A plays before the next show in the slot",
+          got == expected, f"got {got}")
+
+
+def test_rebuild_tail_pinned_keeps_the_slot_plan():
+    """Played items are removed from the full sequence. Remainders are not re-dealt."""
+    shows = [_eps("A", 3), _eps("B", 2), _eps("C", 1)]
+    assignments = [(1, 0), (2, 0), (1, 1)]
+    full = _pin_keys(shows, 2, assignments)
+    check("pinned: canonical order",
+          full == ["A-1-1", "B-1-1", "A-1-2", "B-1-2", "A-1-3", "C-1-1"],
+          f"got {full}")
+    kept = [PlaylistItem(f"A-1-{i}", "A", 1, i, view_count=1) for i in (1, 2)]
+    tail = rotation.rebuild_tail(
+        kept, shows, mode="pinned_slots", slot_count=2, pin_assignments=assignments,
+    )
+    keys = [t.rating_key for t in tail]
+    check("pinned rebuild: watched episodes drop, C still follows A",
+          keys == ["B-1-1", "B-1-2", "A-1-3", "C-1-1"], f"got {keys}")
+
+
+def test_rebuild_tail_pinned_unwatched_tail_drops_watched_episodes():
+    shows = [_eps("A", 3, watched_through=2), _eps("B", 2), _eps("C", 1)]
+    assignments = [(1, 0), (2, 0), (1, 1)]
+    tail = rotation.rebuild_tail(
+        [], shows, mode="pinned_slots", slot_count=2,
+        pin_assignments=assignments, unwatched_tail=True,
+    )
+    keys = [t.rating_key for t in tail]
+    check("pinned rebuild: unwatched tail keeps the plan",
+          keys == ["B-1-1", "B-1-2", "A-1-3", "C-1-1"], f"got {keys}")
+
+
+def test_compose_dispatches_pinned_slots():
+    shows = [_eps("A", 1), _eps("B", 1)]
+    got = [
+        r.rating_key for r in rotation.compose(
+            shows, mode="pinned_slots", slot_count=2,
+            pin_assignments=[(1, 0), (2, 0)],
+        )
+    ]
+    check("compose: pinned_slots dispatches", got == ["A-1-1", "B-1-1"], f"got {got}")
+
+
+def test_pinned_group_places_unassigned_for_the_editor():
+    shows = [
+        {"key": "A", "episodes": 10, "slot": 1, "order": 0},
+        {"key": "B", "episodes": 3, "slot": 2, "order": 0},
+        {"key": "C", "episodes": 4, "slot": None, "order": None},
+    ]
+    groups = rotation.group_pinned_shows(shows, 2)
+    check("pinned editor: two slots", len(groups) == 2)
+    check("pinned editor: new show is appended to the shorter slot",
+          [s["key"] for s in groups[0]] == ["A"]
+          and [s["key"] for s in groups[1]] == ["B", "C"],
+          f"got {[[s['key'] for s in g] for g in groups]}")
+    # N lowered under an assignment: slot 3 folds into the shortest of 1..2.
+    overflow = [
+        {"key": "A", "episodes": 10, "slot": 1, "order": 0},
+        {"key": "B", "episodes": 2, "slot": 2, "order": 0},
+        {"key": "C", "episodes": 5, "slot": 3, "order": 0},
+    ]
+    folded = rotation.group_pinned_shows(overflow, 2)
+    check("pinned editor: lowering N shows the show in the shortest slot",
+          [s["key"] for s in folded[1]] == ["B", "C"],
+          f"got {[[s['key'] for s in g] for g in folded]}")
+
+
+def test_resolve_pin_leaves_unknown_length_unassigned():
+    """A show we could not count, and that has no slot, stays unset."""
+    placed = rotation.resolve_pin_assignments(
+        [5, None],
+        [(1, 0), (None, None)],
+        2,
+    )
+    check("pinned resolve: known show keeps its slot", placed[0] == (1, 0), f"got {placed}")
+    check("pinned resolve: unknown newcomer stays unset",
+          placed[1] == (None, None), f"got {placed}")
+    # A valid slot is kept even when the length is unknown this pass.
+    kept = rotation.resolve_pin_assignments(
+        [None],
+        [(2, 0)],
+        3,
+    )
+    check("pinned resolve: valid slot survives an unknown count",
+          kept[0][0] == 2, f"got {kept}")
+
+
+def test_pin_columns_migrate_without_touching_existing_rows():
+    """The migration is idempotent. Other modes and their shows stay as they were."""
+    import os, tempfile
+    import db as _db_mod
+    orig = _db_mod.DB_PATH
+    tmp = tempfile.mktemp(suffix=".db")
+    try:
+        _db_mod.DB_PATH = tmp
+        with _db_mod.connection() as conn:
+            conn.execute(
+                """CREATE TABLE managed_playlists (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL UNIQUE,
+                    created_at TEXT NOT NULL,
+                    sort_mode TEXT NOT NULL DEFAULT 'rotation',
+                    backend TEXT NOT NULL DEFAULT 'plex'
+                )"""
+            )
+            conn.execute(
+                "INSERT INTO managed_playlists (name, created_at, sort_mode) "
+                "VALUES ('Air', 't', 'air_date')"
+            )
+            conn.execute(
+                """CREATE TABLE playlist_shows (
+                    playlist_id INTEGER NOT NULL,
+                    show_rating_key TEXT NOT NULL,
+                    show_title TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    PRIMARY KEY (playlist_id, show_rating_key)
+                )"""
+            )
+            conn.execute(
+                "INSERT INTO playlist_shows (playlist_id, show_rating_key, show_title, position) "
+                "VALUES (1, 'old-show', 'Old Show', 0)"
+            )
+        _db_mod.init_db()
+        _db_mod.init_db()
+        row = _db_mod.get_playlist(1)
+        show = _db_mod.get_show(1, "old-show")
+        with _db_mod.connection() as conn:
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(playlist_shows)")}
+        check("pin migration: columns exist",
+              "pin_slot" in cols and "pin_order" in cols)
+        check("pin migration: existing sort mode unchanged",
+              row is not None and row["sort_mode"] == "air_date")
+        check("pin migration: existing show has no slot",
+              show is not None and show["pin_slot"] is None and show["pin_order"] is None,
+              f"got {None if show is None else (show['pin_slot'], show['pin_order'])}")
+        check("pin migration: existing show title unchanged",
+              show is not None and show["show_title"] == "Old Show")
+        pid = _db_mod.create_playlist("Pinned", sort_mode="pinned_slots")
+        _db_mod.add_shows(pid, [{
+            "rating_key": "new-show", "title": "New",
+            "pin_slot": 2, "pin_order": 0,
+        }])
+        stored = _db_mod.get_show(pid, "new-show")
+        check("pin migration: new assignment round-trips",
+              stored["pin_slot"] == 2 and stored["pin_order"] == 0,
+              f"got {(stored['pin_slot'], stored['pin_order'])}")
+        # Second init must not clear what was just saved.
+        _db_mod.init_db()
+        again = _db_mod.get_show(pid, "new-show")
+        check("pin migration: second init keeps assignments",
+              again["pin_slot"] == 2 and again["pin_order"] == 0)
+        air = _db_mod.get_playlist(1)
+        check("pin migration: other playlist still air date",
+              air["sort_mode"] == "air_date" and air["slot_count"] == 4)
+    finally:
+        _db_mod.DB_PATH = orig
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def test_ensure_pins_persists_shortest_slot_and_does_not_move_later():
+    """New shows are stored in the shortest slot. A later episode does not move them."""
+    import os, tempfile
+    import db as _db_mod
+    import service as _svc
+    orig = _db_mod.DB_PATH
+    tmp = tempfile.mktemp(suffix=".db")
+    try:
+        _db_mod.DB_PATH = tmp
+        _db_mod.init_db()
+        pid = _db_mod.create_playlist("Pins", sort_mode="pinned_slots")
+        _db_mod.set_slot_count(pid, 2)
+        _db_mod.add_shows(pid, [
+            {"rating_key": "A", "title": "A", "pin_slot": 1, "pin_order": 0},
+            {"rating_key": "B", "title": "B", "pin_slot": 2, "pin_order": 0},
+            {"rating_key": "C", "title": "C"},
+        ])
+        changed = _svc.ensure_pin_assignments(pid, episode_counts={"A": 10, "B": 2, "C": 4})
+        check("ensure: writes the new show", changed == 1, f"got {changed}")
+        seated = _db_mod.get_show(pid, "C")
+        check("ensure: new show appended to the shorter slot",
+              seated["pin_slot"] == 2 and seated["pin_order"] == 1,
+              f"got {(seated['pin_slot'], seated['pin_order'])}")
+        # A grew a lot. C must stay where it was saved.
+        again = _svc.ensure_pin_assignments(
+            pid, episode_counts={"A": 100, "B": 2, "C": 4},
+        )
+        check("ensure: second pass changes nothing", again == 0, f"got {again}")
+        stayed = _db_mod.get_show(pid, "C")
+        check("ensure: a new episode does not move a seated show",
+              stayed["pin_slot"] == 2 and stayed["pin_order"] == 1)
+        # Another newcomer now sees slot 1 as shorter (A is long, but B+C is 6
+        # and A is 100), so it joins slot 2? Wait A is 100, B+C is 6, slot 2
+        # is shorter. D joins slot 2.
+        _db_mod.add_shows(pid, [{"rating_key": "D", "title": "D"}])
+        _svc.ensure_pin_assignments(
+            pid, episode_counts={"A": 100, "B": 2, "C": 4, "D": 3},
+        )
+        dee = _db_mod.get_show(pid, "D")
+        check("ensure: later newcomer uses the stored layout's totals",
+              dee["pin_slot"] == 2 and dee["pin_order"] == 2,
+              f"got {(dee['pin_slot'], dee['pin_order'])}")
+    finally:
+        _db_mod.DB_PATH = orig
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def test_lowering_slot_count_reassigns_removed_slots():
+    import os, tempfile
+    import db as _db_mod
+    import service as _svc
+    orig = _db_mod.DB_PATH
+    tmp = tempfile.mktemp(suffix=".db")
+    orig_clients = _svc._clients_for_playlist
+    orig_eps = _svc._episodes_for_config
+    try:
+        _db_mod.DB_PATH = tmp
+        _db_mod.init_db()
+        pid = _db_mod.create_playlist("Pins", sort_mode="pinned_slots")
+        _db_mod.set_slot_count(pid, 3)
+        _db_mod.add_shows(pid, [
+            {"rating_key": "A", "title": "A", "pin_slot": 1, "pin_order": 0},
+            {"rating_key": "B", "title": "B", "pin_slot": 2, "pin_order": 0},
+            {"rating_key": "C", "title": "C", "pin_slot": 3, "pin_order": 0},
+        ])
+        _svc._clients_for_playlist = lambda row: []
+        _svc._episodes_for_config = lambda c, be, unwatched_only=False: []
+        moved = _svc.save_pinned_slots(
+            pid,
+            {"C": (3, 0)},
+            slot_count=2,
+            episode_counts={"A": 10, "B": 2, "C": 5},
+        )
+        check("pins API: overflow show is reported as moved", moved == ["C"], f"got {moved}")
+        check("pins API: slot count is 2", _db_mod.get_playlist(pid)["slot_count"] == 2)
+        stored = _db_mod.get_show(pid, "C")
+        check("pins API: overflow show landed in the shortest slot",
+              stored["pin_slot"] == 2 and stored["pin_order"] == 1,
+              f"got {(stored['pin_slot'], stored['pin_order'])}")
+        check("pins API: shows that still fit are untouched",
+              _db_mod.get_show(pid, "A")["pin_slot"] == 1
+              and _db_mod.get_show(pid, "B")["pin_slot"] == 2)
+        # Removing a show drops its row and leaves the other orders usable.
+        _db_mod.remove_show(pid, "B")
+        remaining = _db_mod.get_show(pid, "C")
+        check("pins: removed show is gone", _db_mod.get_show(pid, "B") is None)
+        check("pins: surviving show keeps its slot",
+              remaining["pin_slot"] == 2, f"got {remaining['pin_slot']}")
+    finally:
+        _svc._clients_for_playlist = orig_clients
+        _svc._episodes_for_config = orig_eps
+        _db_mod.DB_PATH = orig
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def test_pin_form_validation_and_route():
+    """Bad numbers are rejected. A valid save persists and reports a move."""
+    import os, tempfile
+    import db as _db_mod
+    import service as _svc
+    import app as _app
+    orig = _db_mod.DB_PATH
+    tmp = tempfile.mktemp(suffix=".db")
+    orig_clients = _svc._clients_for_playlist
+    orig_eps = _svc._episodes_for_config
+    try:
+        _db_mod.DB_PATH = tmp
+        _db_mod.init_db()
+        pid = _db_mod.create_playlist("Pins", sort_mode="pinned_slots", backend="plex")
+        _db_mod.set_slot_count(pid, 2)
+        _db_mod.add_shows(pid, [
+            {"rating_key": "A", "title": "A", "plex_show_item_id": "A",
+             "pin_slot": 1, "pin_order": 0},
+            {"rating_key": "B", "title": "B", "plex_show_item_id": "B",
+             "pin_slot": 2, "pin_order": 0},
+        ])
+        _svc._clients_for_playlist = lambda row: []
+
+        def _fake_eps(c, be, unwatched_only=False, **_kwargs):
+            n = {"A": 4, "B": 1}.get(c.rating_key, 0)
+            return [PlaylistItem(f"{c.rating_key}-{i}", c.rating_key, 1, i) for i in range(n)]
+
+        _svc._episodes_for_config = _fake_eps
+
+        class _Form(dict):
+            def get(self, key, default=None):
+                return dict.get(self, key, default)
+
+            def keys(self):
+                return dict.keys(self)
+
+        try:
+            _app._parse_pin_form(_Form({"slot_count": "nope"}))
+            check("pin form: non-numeric slot count rejected", False)
+        except ValueError:
+            check("pin form: non-numeric slot count rejected", True)
+        try:
+            _app._parse_pin_form(_Form({"pin_slot_A": "x", "pin_order_A": "0"}))
+            check("pin form: non-numeric slot rejected", False)
+        except ValueError:
+            check("pin form: non-numeric slot rejected", True)
+        try:
+            _app._parse_pin_form(_Form({"pin_slot_A": "0", "pin_order_A": "0"}))
+            check("pin form: slot 0 rejected", False)
+        except ValueError:
+            check("pin form: slot 0 rejected", True)
+        try:
+            _app._parse_pin_form(_Form({"pin_slot_A": "1", "pin_order_A": "-1"}))
+            check("pin form: negative order rejected", False)
+        except ValueError:
+            check("pin form: negative order rejected", True)
+        parsed_count, parsed = _app._parse_pin_form(_Form({
+            "slot_count": "0",
+            "pin_slot_A": "1",
+            "pin_order_A": "0",
+            "pin_slot_B": "2",
+            "pin_order_B": "0",
+        }))
+        check("pin form: slot count below 1 clamps to 1", parsed_count == 1, f"got {parsed_count}")
+        check("pin form: assignments parsed",
+              parsed == {"A": (1, 0), "B": (2, 0)}, f"got {parsed}")
+
+        flask_app = _app.create_app()
+        flask_app.config["TESTING"] = True
+        client = flask_app.test_client()
+        bad = client.post(
+            f"/playlist/{pid}/pins",
+            data={"pin_slot_A": "nope", "pin_order_A": "0"},
+            headers={"X-Linearr-Ajax": "1"},
+        )
+        check("pin route: bad slot is 400", bad.status_code == 400, f"got {bad.status_code}")
+        ok = client.post(
+            f"/playlist/{pid}/pins",
+            data={
+                "slot_count": "1",
+                "pin_slot_A": "1", "pin_order_A": "0",
+                "pin_slot_B": "2", "pin_order_B": "0",
+            },
+            headers={"X-Linearr-Ajax": "1"},
+        )
+        check("pin route: valid save is 200", ok.status_code == 200, f"got {ok.status_code} {ok.data[:200]!r}")
+        body = ok.get_json() or {}
+        check("pin route: overflow is explained",
+              body.get("ok") is True and "shortest" in (body.get("message") or ""),
+              f"got {body}")
+        check("pin route: slot count stored", _db_mod.get_playlist(pid)["slot_count"] == 1)
+        # Both shows now share slot 1. B was in slot 2, which no longer exists,
+        # so it is appended after A (A has more episodes, but it is the only slot).
+        b = _db_mod.get_show(pid, "B")
+        check("pin route: show past the new count was moved",
+              b["pin_slot"] == 1 and b["pin_order"] == 1,
+              f"got {(b['pin_slot'], b['pin_order'])}")
+        # An unrelated playlist in another mode is not rewritten by the migration
+        # or by this save.
+        other = _db_mod.create_playlist("Plain", sort_mode="rotation")
+        check("pin route: other mode stays rotation",
+              _db_mod.get_playlist(other)["sort_mode"] == "rotation")
+    finally:
+        _svc._clients_for_playlist = orig_clients
+        _svc._episodes_for_config = orig_eps
+        _db_mod.DB_PATH = orig
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def test_rebuild_tail_on_pinned_uses_full_history():
+    """Pinned playback fetches watched episodes too, then drops them from the tail."""
+    import service as _svc
+    from rotation import PlaylistItem
+
+    def ep(show, n, watched=False):
+        return PlaylistItem(
+            f"{show}-{n}", show, 1, n, view_count=1 if watched else 0,
+        )
+
+    episodes = {
+        "A": [ep("A", i, watched=i <= 2) for i in range(1, 4)],
+        "B": [ep("B", 1)],
+        "C": [ep("C", 1)],
+    }
+
+    class _Empty:
+        def get_playlist_items(self, _pl):
+            return []
+
+        def remove_items_from_playlist(self, *_a, **_k):
+            raise AssertionError("nothing to remove")
+
+        def add_items_to_playlist(self, _pl, keys):
+            self.added = list(keys)
+
+        def replace_playlist_items(self, *_a, **_k):
+            raise AssertionError("empty playlist should append")
+
+    fake = _Empty()
+    cfgs = []
+    for key, slot, order in (("A", 1, 0), ("B", 2, 0), ("C", 1, 1)):
+        cfg = _svc.ShowConfig(rating_key=key, plex_rating_key=key, title=key, thumb="")
+        cfg.pin_slot = slot
+        cfg.pin_order = order
+        cfgs.append(cfg)
+    calls = []
+    orig = _svc._episodes_for_config
+
+    def fake_eps(c, be, unwatched_only=False):
+        calls.append(unwatched_only)
+        return episodes[c.rating_key]
+
+    _svc._episodes_for_config = fake_eps
+    try:
+        _svc._rebuild_tail_on(
+            "plex", fake, "pl", cfgs, "pinned_slots", True,
+            pruning_enabled=True, slot_count=2,
+        )
+    finally:
+        _svc._episodes_for_config = orig
+    check("pinned sync: full history fetched",
+          calls == [False, False, False], f"got {calls}")
+    # Full plan: A1 B1 A2 A3 C1, drop watched A1 A2. Tail is B1 A3 C1.
+    check("pinned sync: tail follows the pinned plan",
+          fake.added == ["B-1", "A-3", "C-1"], f"got {getattr(fake, 'added', None)}")
+
+
+def test_ensure_pins_keeps_orders_held_by_excluded_shows():
+    """Excluding a show must not renumber the shows that stay.
+
+    C, B, A were saved as orders 0, 5, 10. Excluding B and running ensure
+    leaves those numbers alone, so re-including B restores C, B, A.
+    """
+    import os, tempfile
+    import db as _db_mod
+    import service as _svc
+    orig = _db_mod.DB_PATH
+    tmp = tempfile.mktemp(suffix=".db")
+    orig_clients = _svc._clients_for_playlist
+    try:
+        _db_mod.DB_PATH = tmp
+        _db_mod.init_db()
+        pid = _db_mod.create_playlist("Pins", sort_mode="pinned_slots")
+        _db_mod.set_slot_count(pid, 1)
+        _db_mod.add_shows(pid, [
+            {"rating_key": "C", "title": "C", "pin_slot": 1, "pin_order": 0},
+            {"rating_key": "B", "title": "B", "pin_slot": 1, "pin_order": 5},
+            {"rating_key": "A", "title": "A", "pin_slot": 1, "pin_order": 10},
+        ])
+        _db_mod.set_show_excluded(pid, "B", True)
+        changed = _svc.ensure_pin_assignments(
+            pid, episode_counts={"A": 3, "C": 3, "B": 3},
+        )
+        check("ensure: excluding a show does not rewrite the others", changed == 0)
+        check("ensure: A keeps order 10", _db_mod.get_show(pid, "A")["pin_order"] == 10)
+        check("ensure: C keeps order 0", _db_mod.get_show(pid, "C")["pin_order"] == 0)
+        check("ensure: excluded B keeps order 5", _db_mod.get_show(pid, "B")["pin_order"] == 5)
+        _db_mod.set_show_excluded(pid, "B", False)
+        order = [
+            (s["pin_order"], s["show_rating_key"])
+            for s in _db_mod.list_shows(pid)
+            if not s["is_excluded"] and s["pin_slot"] == 1
+        ]
+        order.sort()
+        check("ensure: re-including B restores C, B, A",
+              [k for _o, k in order] == ["C", "B", "A"], f"got {order}")
+        # A no-op save from the editor sends dense orders. Stored gaps stay.
+        _svc._clients_for_playlist = lambda row: []
+        _svc.save_pinned_slots(
+            pid, {"C": (1, 0), "B": (1, 1), "A": (1, 2)}, slot_count=1,
+            episode_counts={"A": 3, "B": 3, "C": 3},
+        )
+        check("save: unchanged relative order keeps the stored gaps",
+              _db_mod.get_show(pid, "B")["pin_order"] == 5
+              and _db_mod.get_show(pid, "A")["pin_order"] == 10)
+    finally:
+        _svc._clients_for_playlist = orig_clients
+        _db_mod.DB_PATH = orig
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def test_pin_show_dicts_subtract_excluded_episodes():
+    import app as _app
+    from service import ShowConfig
+
+    class _Season:
+        def __init__(self, index, episode_count):
+            self.index = index
+            self.episode_count = episode_count
+
+    cfg = ShowConfig(
+        rating_key="s", title="Show", plex_rating_key="s",
+        end_season=1,
+        excluded_episodes={(1, 1), (1, 2), (2, 1)},
+    )
+    meta = {"s": {"seasons": [_Season(1, 10)], "_show_title": "Show"}}
+    rows = _app._pin_show_dicts(["s"], meta, {"s": cfg})
+    check("pin editor: excluded episodes are not counted in the slot length",
+          rows[0]["episodes"] == 8, f"got {rows[0]['episodes']}")
+
+
+def test_failed_episode_lookup_is_not_a_zero_count():
+    """Jellyfin/Emby return [] on HTTP failure. strict=True must raise instead."""
+    from jellyfin_client import JellyfinClient
+    from emby_client import EmbyClient
+
+    class _Resp:
+        ok = False
+        status_code = 404
+
+        def json(self):
+            raise ValueError("no body")
+
+    for cls, label in ((JellyfinClient, "jellyfin"), (EmbyClient, "emby")):
+        client = cls.__new__(cls)
+        client._ensure_authenticated = lambda: None
+        client._user_id_cache = "user"
+        if not isinstance(getattr(type(client), "_user_id", None), property):
+            client._user_id = "user"
+        client._request = lambda *args, **kwargs: _Resp()
+        check(f"{label}: failed lookup stays empty for playlist builds",
+              client.episodes_for_show("show-1") == [])
+        raised = False
+        try:
+            client.episodes_for_show("show-1", strict=True)
+        except RuntimeError:
+            raised = True
+        check(f"{label}: strict lookup raises on HTTP failure", raised)
+
+    import service as _svc
+    cfg = _svc.ShowConfig(rating_key="s", plex_rating_key="1", title="S")
+    orig = _svc._episodes_for_config
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("down")
+
+    _svc._episodes_for_config = _boom
+    try:
+        counted = _svc._episode_count_for_config(cfg, ["plex"])
+    finally:
+        _svc._episodes_for_config = orig
+    check("pin count: a raised lookup is unknown, not zero", counted is None)
+
+
+def test_playlist_list_does_not_fetch_pin_episode_counts():
+    import os, tempfile
+    import db as _db_mod
+    import service as _svc
+    orig = _db_mod.DB_PATH
+    tmp = tempfile.mktemp(suffix=".db")
+    calls = []
+    orig_count = _svc._episode_count_for_config
+    try:
+        _db_mod.DB_PATH = tmp
+        _db_mod.init_db()
+        pid = _db_mod.create_playlist("Pins", sort_mode="pinned_slots")
+        _db_mod.add_shows(pid, [{"rating_key": "A", "title": "A", "pin_slot": 1, "pin_order": 0}])
+
+        def _counting(cfg, backends):
+            calls.append(cfg.rating_key)
+            return 4
+
+        _svc._episode_count_for_config = _counting
+        view = _svc.get_playlist_view(pid)
+        check("pin counts: list view does not fetch episodes", calls == [], f"got {calls}")
+        check("pin counts: list view leaves the total unset",
+              view is not None and view.shows[0]["episode_count"] == 0)
+        calls.clear()
+        detailed = _svc.get_playlist_view(pid, with_pin_counts=True)
+        check("pin counts: the editor view fetches one total",
+              calls == ["A"] and detailed.shows[0]["episode_count"] == 4,
+              f"got {calls} {None if detailed is None else detailed.shows[0]['episode_count']}")
+    finally:
+        _svc._episode_count_for_config = orig_count
+        _db_mod.DB_PATH = orig
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def test_ensure_skips_episode_fetch_when_every_pin_is_valid():
+    """A routine pinned rebuild must not download episode lists twice.
+
+    When every active show already has a slot inside 1..N, nothing can be
+    placed, so ensure_pin_assignments returns before counting. One show
+    without a slot still counts, because that is what chooses its slot.
+    """
+    import os, tempfile
+    import db as _db_mod
+    import service as _svc
+    orig = _db_mod.DB_PATH
+    tmp = tempfile.mktemp(suffix=".db")
+    orig_count = _svc._episode_count_for_config
+    calls = []
+    try:
+        _db_mod.DB_PATH = tmp
+        _db_mod.init_db()
+        pid = _db_mod.create_playlist("Pins", sort_mode="pinned_slots")
+        _db_mod.set_slot_count(pid, 2)
+        _db_mod.add_shows(pid, [
+            {"rating_key": "A", "title": "A", "pin_slot": 1, "pin_order": 0},
+            {"rating_key": "B", "title": "B", "pin_slot": 2, "pin_order": 0},
+        ])
+
+        def _counting(cfg, backends):
+            calls.append(cfg.rating_key)
+            return 5
+
+        _svc._episode_count_for_config = _counting
+        changed = _svc.ensure_pin_assignments(pid)
+        check("ensure: valid pins do not fetch episode lists",
+              changed == 0 and calls == [], f"changed={changed} calls={calls}")
+        check("ensure: valid pins are left stored",
+              _db_mod.get_show(pid, "A")["pin_slot"] == 1
+              and _db_mod.get_show(pid, "B")["pin_slot"] == 2)
+        _db_mod.add_shows(pid, [{"rating_key": "C", "title": "C"}])
+        calls.clear()
+        changed = _svc.ensure_pin_assignments(pid)
+        check("ensure: an unassigned show still counts episodes",
+              changed == 1 and set(calls) == {"A", "B", "C"}, f"changed={changed} calls={calls}")
+        check("ensure: the unassigned show was given a slot",
+              _db_mod.get_show(pid, "C")["pin_slot"] in (1, 2))
+    finally:
+        _svc._episode_count_for_config = orig_count
+        _db_mod.DB_PATH = orig
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def test_save_keeps_submitted_order_when_show_moves_ahead():
+    """Moving C in front of A and B must not be saved as A, B, C.
+
+    The fast path may append a show that the editor placed after the
+    stayers. It must not do that when the editor placed the show first.
+    An excluded show's order number stays reserved.
+    """
+    import os, tempfile
+    import db as _db_mod
+    import service as _svc
+    orig = _db_mod.DB_PATH
+    tmp = tempfile.mktemp(suffix=".db")
+    orig_clients = _svc._clients_for_playlist
+    try:
+        _db_mod.DB_PATH = tmp
+        _db_mod.init_db()
+        pid = _db_mod.create_playlist("Pins", sort_mode="pinned_slots")
+        _db_mod.set_slot_count(pid, 2)
+        _db_mod.add_shows(pid, [
+            {"rating_key": "A", "title": "A", "pin_slot": 1, "pin_order": 0},
+            {"rating_key": "B", "title": "B", "pin_slot": 1, "pin_order": 1},
+            {"rating_key": "C", "title": "C", "pin_slot": 2, "pin_order": 0},
+            {"rating_key": "X", "title": "X", "pin_slot": 1, "pin_order": 4},
+        ])
+        _db_mod.set_show_excluded(pid, "X", True)
+        _svc._clients_for_playlist = lambda row: []
+        _svc.save_pinned_slots(
+            pid,
+            {"C": (1, 0), "A": (1, 1), "B": (1, 2)},
+            slot_count=2,
+            episode_counts={"A": 3, "B": 3, "C": 3, "X": 3},
+        )
+        order = [
+            (s["pin_order"], s["show_rating_key"])
+            for s in _db_mod.list_shows(pid)
+            if s["pin_slot"] == 1 and not s["is_excluded"]
+        ]
+        order.sort()
+        check("save: C moved ahead of A and B stays first",
+              [k for _o, k in order] == ["C", "A", "B"], f"got {order}")
+        check("save: excluded X keeps its reserved order",
+              _db_mod.get_show(pid, "X")["pin_order"] == 4
+              and _db_mod.get_show(pid, "X")["pin_slot"] == 1)
+        # The written orders must not reuse 4.
+        used = {s["pin_order"] for s in _db_mod.list_shows(pid) if s["pin_slot"] == 1}
+        check("save: active orders do not collide with the excluded show",
+              len(used) == 4, f"got {used}")
+    finally:
+        _svc._clients_for_playlist = orig_clients
+        _db_mod.DB_PATH = orig
         try:
             os.unlink(tmp)
         except OSError:

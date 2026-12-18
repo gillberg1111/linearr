@@ -1260,11 +1260,13 @@ input.rules-add-value-text { width: 320px; max-width: 100%; text-align: left; }
 
 /* Five-pill picker (v1.3.0 — sort modes). Allow wrapping on narrow viewports. */
 .pill-toggle.pill-toggle-5,
-.pill-toggle.pill-toggle-6 {
+.pill-toggle.pill-toggle-6,
+.pill-toggle.pill-toggle-7 {
   flex-wrap: wrap;
 }
 .pill-toggle.pill-toggle-5 .pill,
-.pill-toggle.pill-toggle-6 .pill {
+.pill-toggle.pill-toggle-6 .pill,
+.pill-toggle.pill-toggle-7 .pill {
   padding-left: 0.6rem;
   padding-right: 0.6rem;
   font-size: 0.9rem;
@@ -1812,7 +1814,8 @@ input.rules-add-value-text { width: 320px; max-width: 100%; text-align: left; }
   .pill-toggle { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
   .pill-toggle::-webkit-scrollbar { display: none; }
   .pill-toggle.pill-toggle-5,
-  .pill-toggle.pill-toggle-6 { flex-wrap: nowrap; }  /* override global wrap rule */
+  .pill-toggle.pill-toggle-6,
+  .pill-toggle.pill-toggle-7 { flex-wrap: nowrap; }  /* override global wrap rule */
 
   .options-bar { flex-direction: column; align-items: flex-start; }
 
@@ -2628,3 +2631,98 @@ input.rules-add-value-text { width: 320px; max-width: 100%; text-align: left; }
 .order-preview-section { margin: 2.2rem 0; }
 .order-target { min-height: 2em; }
 .order-pagination { margin-top: 0.6rem; }
+
+/* ---------- Pinned Slots editor ---------- */
+.pin-editor {
+  margin: 0.8rem 0 1.2rem;
+  padding: 0.9rem 1rem 1rem;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.pin-note { margin: 0.4rem 0 0.7rem; color: var(--accent-warn); }
+.pin-chart { display: flex; flex-direction: column; gap: 0.15rem; margin: 0.8rem 0 1rem; }
+.pin-chart-row {
+  display: grid;
+  grid-template-columns: 4.2rem 1fr 4.2rem;
+  align-items: center;
+  gap: 0.6rem;
+}
+.pin-chart-label { font-size: 0.82rem; color: var(--fg-dim); font-weight: 600; }
+.pin-chart-track {
+  height: 16px;
+  background: var(--bg-elev-2);
+  border-radius: 999px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+.pin-chart-bar { display: flex; height: 100%; min-width: 0; }
+.pin-chart-total {
+  font-size: 0.78rem;
+  color: var(--fg-dim);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.pin-chart-caption {
+  margin: 0 0 0.45rem 4.8rem;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.pin-seg { display: block; min-width: 2px; height: 100%; }
+.pin-seg-0 { background: #4d96ff; }
+.pin-seg-1 { background: #3dbea5; }
+.pin-seg-2 { background: #f0b429; }
+.pin-seg-3 { background: #e07a5f; }
+.pin-seg-4 { background: #b388eb; }
+.pin-seg-5 { background: #7eb6ff; }
+.pin-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.75rem;
+}
+.pin-column {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.65rem 0.7rem 0.75rem;
+  min-height: 6.5rem;
+}
+.pin-column-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
+  margin-bottom: 0.45rem;
+}
+.pin-column-title { font-weight: 650; font-size: 0.92rem; }
+.pin-column-total { font-size: 0.75rem; color: var(--fg-dim); font-variant-numeric: tabular-nums; }
+.pin-cards { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+.pin-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.45rem 0.5rem;
+  background: var(--bg-elev-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.pin-card-main { display: flex; justify-content: space-between; gap: 0.5rem; align-items: baseline; }
+.pin-card-title { font-size: 0.88rem; font-weight: 600; }
+.pin-card-eps { font-size: 0.75rem; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pin-card-controls { display: flex; align-items: center; gap: 0.3rem; }
+.pin-move-label { display: inline-flex; align-items: center; gap: 0.25rem; margin-left: auto; }
+.pin-move-label select {
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 0.15rem 0.3rem;
+  font: inherit;
+  font-size: 0.8rem;
+}
+.pin-empty { margin: 0.2rem 0 0; }
+.pin-embedded-hint { margin: 0.7rem 0 0; }
+@media (max-width: 720px) {
+  .pin-chart-row { grid-template-columns: 3.2rem 1fr 3.2rem; gap: 0.35rem; }
+  .pin-chart-caption { margin-left: 0; }
+}

@@ -113,6 +113,10 @@ class ShowConfig:
     # primary_backend(). Genre membership differs per backend, so a show's thumb
     # may originate on a non-primary backend even when it also exists on Plex.
     thumb_backend: str | None = None
+    # Pinned Slots. None means "not assigned yet" — placement fills it.
+    # pin_slot is 1-based. pin_order is the position within that slot.
+    pin_slot: int | None = None
+    pin_order: int | None = None
 
     def __post_init__(self) -> None:
         # Legacy callers (Phase 1 / single-backend Plex) pass only rating_key
@@ -212,7 +216,7 @@ def _hydrate_configs(configs: list[ShowConfig], backend: str) -> None:
 
 
 def _episodes_for_config(
-    cfg: ShowConfig, backend: str, unwatched_only: bool = False
+    cfg: ShowConfig, backend: str, unwatched_only: bool = False, *, strict: bool = False,
 ) -> list[EpisodeRef]:
     """Episodes for one show on one backend. Returns [] if the show has no
     id on this backend (caller should treat that as "skip on this side")."""
@@ -220,12 +224,23 @@ def _episodes_for_config(
     if not target_id:
         return []
     client = _client_for(backend)
-    eps = client.episodes_for_show(
-        target_id,
-        start_season=cfg.start_season,
-        end_season=cfg.end_season,
-        include_specials=cfg.include_specials,
-    )
+    # Jellyfin and Emby return [] when the episode request fails. strict
+    # makes that a raised error so a count of 0 is only a real empty show.
+    if strict and backend in ("jellyfin", "emby"):
+        eps = client.episodes_for_show(
+            target_id,
+            start_season=cfg.start_season,
+            end_season=cfg.end_season,
+            include_specials=cfg.include_specials,
+            strict=True,
+        )
+    else:
+        eps = client.episodes_for_show(
+            target_id,
+            start_season=cfg.start_season,
+            end_season=cfg.end_season,
+            include_specials=cfg.include_specials,
+        )
     if unwatched_only:
         eps = [e for e in eps if e.view_count == 0]
 
@@ -294,6 +309,10 @@ def _config_from_row(row) -> ShowConfig:
     excluded_raw = row["excluded_episode_keys"] if "excluded_episode_keys" in row.keys() else ""
     weight_val = max(1, int(_row_get(row, "weight", 1) or 1))
     is_excl = bool(_row_get(row, "is_excluded", 0) or 0)
+    raw_pin_slot = _row_get(row, "pin_slot", None)
+    raw_pin_order = _row_get(row, "pin_order", None)
+    pin_slot = int(raw_pin_slot) if raw_pin_slot is not None else None
+    pin_order = int(raw_pin_order) if raw_pin_order is not None else None
     return ShowConfig(
         rating_key=row["show_rating_key"],
         title=row["show_title"],
@@ -311,7 +330,266 @@ def _config_from_row(row) -> ShowConfig:
         excluded_episodes=_parse_excluded_episodes(excluded_raw),
         weight=weight_val,
         is_excluded=is_excl,
+        pin_slot=pin_slot,
+        pin_order=pin_order,
     )
+
+
+def _episode_count_for_config(cfg: ShowConfig, backends: list[str]) -> int | None:
+    """Episode total for placement. None when every backend lookup failed.
+
+    A successful lookup that returns no episodes is 0, which is a real length.
+    The largest count across backends wins so a show that exists on only one
+    side still has a size.
+    """
+    best: int | None = None
+    for backend in backends:
+        if not cfg.id_for(backend):
+            continue
+        try:
+            n = len(_episodes_for_config(cfg, backend, unwatched_only=False, strict=True))
+        except Exception:
+            log.debug(
+                "episode count failed for %s on %s", cfg.rating_key, backend,
+                exc_info=True,
+            )
+            continue
+        best = n if best is None else max(best, n)
+    return best
+
+
+def _pin_assignments(configs: list[ShowConfig]) -> list[tuple[int | None, int | None]]:
+    return [(c.pin_slot, c.pin_order) for c in configs]
+
+
+def _assign_pins_on_configs(
+    configs: list[ShowConfig], backends: list[str], slot_count: int,
+) -> None:
+    """Fill pin_slot / pin_order on configs that don't have a valid slot yet."""
+    counts = [_episode_count_for_config(c, backends) for c in configs]
+    placed = rotation.resolve_pin_assignments(
+        counts, _pin_assignments(configs), slot_count,
+    )
+    for cfg, (slot, order) in zip(configs, placed):
+        cfg.pin_slot = slot
+        cfg.pin_order = order
+
+
+def _pin_pair(show) -> tuple[int | None, int | None]:
+    raw_slot = show["pin_slot"] if "pin_slot" in show.keys() else None
+    raw_order = show["pin_order"] if "pin_order" in show.keys() else None
+    return (
+        int(raw_slot) if raw_slot is not None else None,
+        int(raw_order) if raw_order is not None else None,
+    )
+
+
+def _slot_in_range(slot: int | None, n_slots: int) -> bool:
+    return slot is not None and 1 <= slot <= n_slots
+
+
+def ensure_pin_assignments(
+    playlist_id: int,
+    *,
+    episode_counts: dict[str, int] | None = None,
+    slot_count: int | None = None,
+) -> int:
+    """Persist a slot for every active show that doesn't have a valid one.
+
+    Shows already inside 1..N keep that slot and their stored pin_order,
+    including gaps. Excluded shows keep theirs too, so re-including one
+    puts it back where it was. Everyone else with a known episode count is
+    appended to the shortest slot (fewest episodes among active shows,
+    lowest slot number on a tie). The new order is one past the highest
+    order already stored in that slot, excluded shows included. A show
+    whose length can't be determined, and that has no valid slot, is left
+    unset so the next sync can place it.
+
+    `episode_counts` maps show_rating_key to a total. When it is omitted,
+    counts are read from the playlist's backends. When it is provided, a
+    missing key is unknown — it is not fetched.
+
+    Returns how many rows changed.
+    """
+    row = db.get_playlist(playlist_id)
+    if not row:
+        raise ValueError(f"No managed playlist with id={playlist_id}")
+    n_slots = max(1, int(
+        slot_count if slot_count is not None
+        else (_row_get(row, "slot_count", rotation.DEFAULT_SLOT_COUNT) or rotation.DEFAULT_SLOT_COUNT)
+    ))
+    all_shows = list(db.list_shows(playlist_id))
+    active = [s for s in all_shows if not s["is_excluded"]]
+    if not active:
+        return 0
+    # A routine sync calls this before rebuilding the tail, which fetches
+    # every episode list itself. Counting here as well would download each
+    # list twice when nothing needs a new slot.
+    if all(_slot_in_range(_pin_pair(show)[0], n_slots) for show in active):
+        return 0
+    backends = _backends_for(row)
+
+    def _count_for(show) -> int | None:
+        key = show["show_rating_key"]
+        if episode_counts is not None:
+            return episode_counts[key] if key in episode_counts else None
+        return _episode_count_for_config(_config_from_row(show), backends)
+
+    totals = [0] * n_slots
+    max_order = [-1] * n_slots
+    for show in all_shows:
+        slot, order = _pin_pair(show)
+        if not _slot_in_range(slot, n_slots):
+            continue
+        if order is not None:
+            max_order[slot - 1] = max(max_order[slot - 1], order)
+    for show in active:
+        slot, _order = _pin_pair(show)
+        if not _slot_in_range(slot, n_slots):
+            continue
+        counted = _count_for(show)
+        if counted is not None:
+            totals[slot - 1] += max(0, counted)
+
+    updates: list[tuple[str, int | None, int | None]] = []
+    for show in active:
+        slot, _order = _pin_pair(show)
+        if _slot_in_range(slot, n_slots):
+            continue
+        counted = _count_for(show)
+        if counted is None:
+            continue
+        si = min(range(n_slots), key=lambda s: (totals[s], s))
+        new_order = max_order[si] + 1
+        max_order[si] = new_order
+        totals[si] += max(0, counted)
+        updates.append((show["show_rating_key"], si + 1, new_order))
+    if updates:
+        db.set_show_pins(playlist_id, updates)
+    return len(updates)
+
+
+def _pins_to_store(
+    rows: list, cleaned: list[tuple[str, int, int]], n_slots: int,
+) -> list[tuple[str, int, int]]:
+    """Turn an editor submission into rows to write.
+
+    Active shows that stayed in a slot, in the same relative order, keep the
+    pin_order already stored when every show that moved into the slot is
+    submitted after them. That keeps gaps an excluded show is holding.
+    A show placed ahead of those stayers, or a reorder of the stayers, is
+    written in the submitted order, skipping numbers still held by excluded
+    shows.
+    """
+    by_key = {r["show_rating_key"]: r for r in rows}
+    grouped: dict[int, list[tuple[int, str]]] = {}
+    for key, slot, order in cleaned:
+        grouped.setdefault(slot, []).append((order, key))
+
+    to_write: list[tuple[str, int, int]] = []
+    for slot, items in grouped.items():
+        items.sort()
+        keys = [key for _order, key in items]
+        if slot > n_slots:
+            to_write.extend((key, slot, order) for order, key in items)
+            continue
+        current = []
+        for row in rows:
+            if row["is_excluded"]:
+                continue
+            row_slot, row_order = _pin_pair(row)
+            if row_slot == slot:
+                current.append((10**9 if row_order is None else row_order, row["show_rating_key"]))
+        current.sort()
+        current_keys = [key for _order, key in current]
+        stayers = [key for key in keys if _pin_pair(by_key[key])[0] == slot] if all(
+            key in by_key for key in keys
+        ) else []
+        db_stayers = [key for key in current_keys if key in set(keys)]
+        # Appending is only correct when the editor put every newcomer after
+        # the shows that were already in the slot. C, A, B must stay C, A, B.
+        newcomers_follow = keys[:len(stayers)] == stayers
+        if stayers == db_stayers and newcomers_follow:
+            max_order = -1
+            for row in rows:
+                row_slot, row_order = _pin_pair(row)
+                if row_slot == slot and row_order is not None:
+                    max_order = max(max_order, row_order)
+            for key in keys:
+                if key in by_key and _pin_pair(by_key[key])[0] == slot:
+                    continue
+                max_order += 1
+                to_write.append((key, slot, max_order))
+            continue
+        held = {
+            _pin_pair(row)[1]
+            for row in rows
+            if row["is_excluded"] and _pin_pair(row)[0] == slot and _pin_pair(row)[1] is not None
+        }
+        n = 0
+        for key in keys:
+            while n in held:
+                n += 1
+            to_write.append((key, slot, n))
+            held.add(n)
+            n += 1
+    return to_write
+
+
+def save_pinned_slots(
+    playlist_id: int,
+    assignments: dict[str, tuple[int, int]],
+    *,
+    slot_count: int | None = None,
+    episode_counts: dict[str, int] | None = None,
+) -> list[str]:
+    """Store an explicit slot map, fold overflow into the slots that remain,
+    and rebuild the playlist.
+
+    `assignments` maps show_rating_key to (slot, order). Slot is 1-based and
+    must be >= 1. A slot above the playlist's slot count is not an error: the
+    show is moved into the shortest remaining slot. Returns the keys that
+    were moved for that reason.
+    """
+    row = db.get_playlist(playlist_id)
+    if not row:
+        raise ValueError(f"No managed playlist with id={playlist_id}")
+    if slot_count is None:
+        sc = max(1, int(
+            _row_get(row, "slot_count", rotation.DEFAULT_SLOT_COUNT)
+            or rotation.DEFAULT_SLOT_COUNT
+        ))
+    else:
+        sc = max(1, int(slot_count))
+        db.set_slot_count(playlist_id, sc)
+
+    cleaned: list[tuple[str, int, int]] = []
+    for key, pair in assignments.items():
+        slot, order = pair
+        if isinstance(slot, bool) or not isinstance(slot, int) or slot < 1:
+            raise ValueError(f"Invalid slot for {key}")
+        if isinstance(order, bool) or not isinstance(order, int) or order < 0:
+            raise ValueError(f"Invalid order for {key}")
+        cleaned.append((key, slot, order))
+    stored = _pins_to_store(list(db.list_shows(playlist_id)), cleaned, sc)
+    if stored:
+        db.set_show_pins(playlist_id, [(k, s, o) for k, s, o in stored])
+
+    ensure_pin_assignments(
+        playlist_id, episode_counts=episode_counts, slot_count=sc,
+    )
+    final = {
+        s["show_rating_key"]: s["pin_slot"]
+        for s in db.list_shows(playlist_id)
+    }
+    moved = [key for key, slot, _order in cleaned if slot > sc and final.get(key) != slot]
+    fresh = db.get_playlist(playlist_id)
+    configs = [_config_from_row(r) for r in db.list_shows(playlist_id)]
+    _rebuild_playlist_tails(
+        fresh, configs, slot_count=sc, op_label="pinned slots",
+    )
+    log.info("Playlist '%s' pinned slots saved (%d moved)", row["name"], len(moved))
+    return moved
 
 
 # --------------------------------------------------------------------------- #
@@ -506,9 +784,10 @@ def _rebuild_tail_on(
     `block_size` and `shuffle_seed` are only consulted when `sort_mode` is
     'rotation_blocks' or 'shuffle_chronological' respectively. Per-show
     weights for 'rotation_weighted' come from each ShowConfig.weight.
-    `slot_count` is only consulted for 'rotation_slots'. That mode needs every
-    episode, watched included, so a show that has already ended keeps its
-    slot until a new episode arrives; the tail then drops played items.
+    `slot_count` is consulted for 'rotation_slots' and 'pinned_slots'. Those
+    modes need every episode, watched included, so a show that has already
+    ended keeps its slot until a new episode arrives; the tail then drops
+    played items. Pinned slots read each config's pin_slot / pin_order.
     `crossover_map` is only used in 'air_date' mode.
 
     When `pruning_enabled` is True, the watched head buffer is trimmed to the
@@ -536,10 +815,10 @@ def _rebuild_tail_on(
     tail_unwatched = unwatched_only or pruning_enabled
     # Slots are assigned from the full run of each show. Fetching only the
     # unwatched remainder would forget which show sits in which slot.
-    slots_mode = sort_mode == "rotation_slots"
+    full_history = sort_mode in rotation.FULL_HISTORY_MODES
     shows_episodes = [
         _episodes_for_config(
-            c, backend, unwatched_only=tail_unwatched and not slots_mode,
+            c, backend, unwatched_only=tail_unwatched and not full_history,
         )
         for c in relevant_configs
     ]
@@ -549,7 +828,8 @@ def _rebuild_tail_on(
         kept, shows_episodes, mode=sort_mode, show_order=show_order,
         weights=weights, block_size=block_size, shuffle_seed=shuffle_seed,
         crossover_map=crossover_map, slot_count=slot_count,
-        unwatched_tail=slots_mode and tail_unwatched,
+        pin_assignments=_pin_assignments(relevant_configs) if sort_mode == "pinned_slots" else None,
+        unwatched_tail=full_history and tail_unwatched,
     )
 
     current_tail = items[splice:]
@@ -633,6 +913,14 @@ def _rebuild_playlist_tails(
     sc = max(1, sc)
     pe = bool(_row_get(row, "pruning_enabled", 1))
     kln = _watched_keep()
+    if sm == "pinned_slots":
+        # Persist a slot for any show that doesn't have one (new genre match,
+        # show added without a slot, slot count lowered under its assignment)
+        # before the tail is built, so this sync and the next one agree.
+        ensure_pin_assignments(row["id"], slot_count=sc)
+        full_configs = [
+            _config_from_row(r) for r in db.list_shows(row["id"])
+        ]
     active_configs = [c for c in full_configs if not c.is_excluded]
     crossover_map = _build_crossover_map(row["id"]) if sm == "air_date" else None
     total_added = total_removed = 0
@@ -679,10 +967,10 @@ def preview_playlist(
     relevant = [c for c in configs if c.id_for(backend)]
     if not relevant:
         relevant = configs
-    slots_mode = sort_mode == "rotation_slots"
+    full_history = sort_mode in rotation.FULL_HISTORY_MODES
     shows_eps = [
         _episodes_for_config(
-            c, backend, unwatched_only=unwatched_only and not slots_mode,
+            c, backend, unwatched_only=unwatched_only and not full_history,
         )
         for c in relevant
     ]
@@ -692,8 +980,9 @@ def preview_playlist(
         shows_eps, mode=sort_mode, show_order=show_order,
         weights=weights, block_size=block_size, shuffle_seed=shuffle_seed,
         slot_count=slot_count,
+        pin_assignments=_pin_assignments(relevant) if sort_mode == "pinned_slots" else None,
     )
-    if slots_mode and unwatched_only:
+    if full_history and unwatched_only:
         composed = [e for e in composed if getattr(e, "view_count", 0) == 0]
     out: list[dict] = []
     for ep in composed[:limit]:
@@ -795,6 +1084,9 @@ def create_managed_playlist(
 
     target_backends = parse_backend_set(backend)
 
+    if sort_mode == "pinned_slots":
+        _assign_pins_on_configs(configs, target_backends, slot_count)
+
     # Hydrate against the source backend(s) so titles/thumbs are filled in.
     # For multi-backend mode also attempt cross-backend matching.
     for tb in target_backends:
@@ -812,10 +1104,10 @@ def create_managed_playlist(
                 # case (none of the picked shows existed here at all). Skip
                 # creation on this side; the row will have NULL for it.
                 continue
-            slots_mode = sort_mode == "rotation_slots"
+            full_history = sort_mode in rotation.FULL_HISTORY_MODES
             shows_eps = [
                 _episodes_for_config(
-                    c, tb, unwatched_only=unwatched_only and not slots_mode,
+                    c, tb, unwatched_only=unwatched_only and not full_history,
                 )
                 for c in relevant
             ]
@@ -825,8 +1117,9 @@ def create_managed_playlist(
                 shows_eps, mode=sort_mode, show_order=show_order,
                 weights=weights, block_size=block_size, shuffle_seed=shuffle_seed,
                 slot_count=slot_count,
+                pin_assignments=_pin_assignments(relevant) if sort_mode == "pinned_slots" else None,
             )
-            if slots_mode and unwatched_only:
+            if full_history and unwatched_only:
                 composed = [e for e in composed if getattr(e, "view_count", 0) == 0]
             if not composed:
                 continue
@@ -903,6 +1196,8 @@ def _config_to_db_dict(c: ShowConfig) -> dict:
         "emby_movie_item_ids": c.emby_movie_rating_keys,
         "excluded_episodes": c.excluded_episodes,
         "weight": c.weight,
+        "pin_slot": c.pin_slot,
+        "pin_order": c.pin_order,
     }
 
 
@@ -974,7 +1269,7 @@ def remove_show_from_playlist(playlist_id: int, show_rating_key: str) -> None:
     # Slots has to be rebuilt from the shows that remain; the other modes
     # already keep a stable order when one show is simply dropped. The rebuild
     # uses the same tail splice as sync, so the played head stays put.
-    if (row["sort_mode"] or "") == "rotation_slots":
+    if (row["sort_mode"] or "") in rotation.FULL_HISTORY_MODES:
         full_configs = [_config_from_row(r) for r in db.list_shows(playlist_id)]
         _rebuild_playlist_tails(row, full_configs, op_label="remove_show slots rebuild")
 
@@ -3027,7 +3322,7 @@ def _annotate_crossover_titles(groups: list[dict], show_rows: list[dict]) -> lis
     return groups
 
 
-def get_playlist_view(playlist_id: int) -> PlaylistView | None:
+def get_playlist_view(playlist_id: int, *, with_pin_counts: bool = False) -> PlaylistView | None:
     row = db.get_playlist(playlist_id)
     if not row:
         return None
@@ -3128,6 +3423,22 @@ def get_playlist_view(playlist_id: int) -> PlaylistView | None:
             franchise_posters = picked[:5]
             franchise_poster = picked[0]
     # card_poster_keys — parse from JSON column for the detail page UI
+    # Episode totals are only needed by the slot editor. Listing playlists
+    # (home page, REST index) must not download every episode to draw a card.
+    if with_pin_counts and (row["sort_mode"] or "") == "pinned_slots":
+        for show in shows:
+            try:
+                counted = _episode_count_for_config(
+                    _config_from_row(show), backend_set,
+                )
+            except Exception:
+                log.debug("pin episode count failed for %s", show.get("show_rating_key"), exc_info=True)
+                counted = None
+            show["episode_count"] = 0 if counted is None else counted
+    else:
+        for show in shows:
+            show.setdefault("episode_count", 0)
+
     card_keys = []
     raw_keys = _row_get(row, "card_poster_keys", None)
     if raw_keys:

@@ -1,0 +1,360 @@
+{# Pinned Slots editor. Expects pin_groups (list of lists of show dicts) and
+   pin_count. pin_embedded means the parent form already posts slot_count;
+   otherwise this partial owns the form. Each show dict has key, title,
+   episodes, and optional seasons (for the create page to recount). #}
+{% set pin_embedded = pin_embedded|default(false) %}
+{% set pin_ns = namespace(max=1) %}
+{% for group in pin_groups %}
+  {% set total = group|sum(attribute='episodes') %}
+  {% if total > pin_ns.max %}{% set pin_ns.max = total %}{% endif %}
+{% endfor %}
+
+<div class="pin-editor" id="pinEditor"
+     {% if pin_embedded and sort_mode != 'pinned_slots' %}hidden{% endif %}>
+  {% if not pin_embedded %}
+  <form method="post" data-ajax id="pinForm"
+        action="{{ url_for('change_pins', playlist_id=playlist.id) }}">
+  {% endif %}
+
+    {% if not pin_embedded %}
+    <div class="sort-mode-bar sort-mode-bar-inline">
+      <label class="sort-mode-label" for="pinSlotCount">Slot count</label>
+      <input type="number" id="pinSlotCount" name="slot_count" data-pin-count
+             min="1" max="50" step="1" value="{{ pin_count }}" class="number-input" required>
+      <span class="hint">How many slots to rotate through. Each slot plays its shows back to back, and playback alternates across the slots.</span>
+    </div>
+    {% endif %}
+
+    <p class="pin-note hint" data-pin-note hidden>
+      Shows from removed slots moved into the shortest remaining slot. Save to keep that.
+    </p>
+
+    <div class="pin-chart" data-pin-chart aria-label="Slot length comparison">
+      {% for group in pin_groups %}
+        {% set total = group|sum(attribute='episodes') %}
+        <div class="pin-chart-row">
+          <span class="pin-chart-label">Slot {{ loop.index }}</span>
+          <div class="pin-chart-track">
+            <div class="pin-chart-bar" style="width: {{ (100.0 * total / pin_ns.max)|round(2) }}%">
+              {% for show in group if show.episodes %}
+                <span class="pin-seg pin-seg-{{ loop.index0 % 6 }}"
+                      style="flex: {{ show.episodes }} 1 0"
+                      title="{{ show.title }} — {{ show.episodes }} episodes"></span>
+              {% endfor %}
+            </div>
+          </div>
+          <span class="pin-chart-total">{{ total }} ep</span>
+        </div>
+        <p class="pin-chart-caption">
+          {% if group %}
+            {% for show in group %}{{ show.title }} ({{ show.episodes }}){% if not loop.last %} · {% endif %}{% endfor %}
+          {% else %}
+            Empty — skipped during playback
+          {% endif %}
+        </p>
+      {% endfor %}
+    </div>
+
+    <div class="pin-columns" data-pin-columns>
+      {% for group in pin_groups %}
+        {% set total = group|sum(attribute='episodes') %}
+        {% set slot_number = loop.index %}
+        <section class="pin-column" data-slot="{{ slot_number }}">
+          <header class="pin-column-head">
+            <span class="pin-column-title">Slot {{ slot_number }}</span>
+            <span class="pin-column-total" data-pin-total>{{ total }} episode{{ '' if total == 1 else 's' }}</span>
+          </header>
+          <ol class="pin-cards">
+            {% for show in group %}
+              <li class="pin-card" data-key="{{ show.key }}" data-episodes="{{ show.episodes }}"
+                  {% if show.seasons %}data-seasons="{{ show.seasons|tojson|e }}"{% endif %}>
+                <input type="hidden" name="pin_slot_{{ show.key }}" value="{{ slot_number }}" data-pin-slot>
+                <input type="hidden" name="pin_order_{{ show.key }}" value="{{ loop.index0 }}" data-pin-order>
+                <div class="pin-card-main">
+                  <span class="pin-card-title">{{ show.title }}</span>
+                  <span class="pin-card-eps" data-pin-eps>{{ show.episodes }} ep{{ '' if show.episodes == 1 else 's' }}</span>
+                </div>
+                <div class="pin-card-controls">
+                  <button type="button" class="btn btn-icon" data-pin-move-dir="up" title="Move earlier in this slot" aria-label="Move {{ show.title }} earlier">▲</button>
+                  <button type="button" class="btn btn-icon" data-pin-move-dir="down" title="Move later in this slot" aria-label="Move {{ show.title }} later">▼</button>
+                  <label class="pin-move-label">
+                    <span class="hint">Slot</span>
+                    <select data-pin-move aria-label="Move {{ show.title }} to a slot">
+                      {% for n in range(1, pin_groups|length + 1) %}
+                        <option value="{{ n }}" {% if n == slot_number %}selected{% endif %}>{{ n }}</option>
+                      {% endfor %}
+                    </select>
+                  </label>
+                </div>
+              </li>
+            {% endfor %}
+          </ol>
+          <p class="pin-empty hint" {% if group %}hidden{% endif %}>No shows — this slot is skipped.</p>
+        </section>
+      {% endfor %}
+    </div>
+
+    {% if not pin_embedded %}
+    <div class="reorder-actions">
+      <button type="submit" class="btn btn-primary">Save slots</button>
+      <span class="hint">Saving rebuilds the future portion of the playlist. Watched episodes stay put.</span>
+    </div>
+    </form>
+    {% else %}
+    <p class="hint pin-embedded-hint">Assign each show to a slot. Empty slots are skipped. Shows you leave unplaced go to the shortest slot.</p>
+    {% endif %}
+</div>
+
+<template id="pinColumnTemplate">
+  <section class="pin-column">
+    <header class="pin-column-head">
+      <span class="pin-column-title"></span>
+      <span class="pin-column-total" data-pin-total>0 episodes</span>
+    </header>
+    <ol class="pin-cards"></ol>
+    <p class="pin-empty hint">No shows — this slot is skipped.</p>
+  </section>
+</template>
+
+<script>
+(function () {
+  var editor = document.getElementById('pinEditor');
+  if (!editor || editor.dataset.bound === '1') return;
+  editor.dataset.bound = '1';
+
+  function columns() {
+    return Array.prototype.slice.call(editor.querySelectorAll('.pin-column'));
+  }
+
+  function cards(col) {
+    return Array.prototype.slice.call(col.querySelectorAll('.pin-card'));
+  }
+
+  function episodesOf(card) {
+    var n = parseInt(card.dataset.episodes || '0', 10);
+    return isNaN(n) ? 0 : Math.max(0, n);
+  }
+
+  function columnTotal(col) {
+    return cards(col).reduce(function (sum, card) { return sum + episodesOf(card); }, 0);
+  }
+
+  function setSelects(n) {
+    editor.querySelectorAll('[data-pin-move]').forEach(function (sel) {
+      var current = sel.value;
+      sel.innerHTML = '';
+      for (var i = 1; i <= n; i++) {
+        var opt = document.createElement('option');
+        opt.value = String(i);
+        opt.textContent = String(i);
+        sel.appendChild(opt);
+      }
+      if (current && parseInt(current, 10) <= n) sel.value = current;
+    });
+  }
+
+  function refresh(notify) {
+    var cols = columns();
+    var totals = cols.map(columnTotal);
+    var max = Math.max.apply(null, totals.concat([1]));
+    var chart = editor.querySelector('[data-pin-chart]');
+    if (chart) {
+      chart.innerHTML = '';
+      cols.forEach(function (col, si) {
+        var total = totals[si];
+        var row = document.createElement('div');
+        row.className = 'pin-chart-row';
+        var label = document.createElement('span');
+        label.className = 'pin-chart-label';
+        label.textContent = 'Slot ' + (si + 1);
+        var track = document.createElement('div');
+        track.className = 'pin-chart-track';
+        var bar = document.createElement('div');
+        bar.className = 'pin-chart-bar';
+        bar.style.width = (100 * total / max) + '%';
+        cards(col).forEach(function (card, ci) {
+          var eps = episodesOf(card);
+          if (!eps) return;
+          var seg = document.createElement('span');
+          seg.className = 'pin-seg pin-seg-' + (ci % 6);
+          seg.style.flex = eps + ' 1 0';
+          var title = card.querySelector('.pin-card-title');
+          seg.title = (title ? title.textContent : 'Show') + ' — ' + eps + ' episodes';
+          bar.appendChild(seg);
+        });
+        track.appendChild(bar);
+        var tot = document.createElement('span');
+        tot.className = 'pin-chart-total';
+        tot.textContent = total + ' ep';
+        row.appendChild(label);
+        row.appendChild(track);
+        row.appendChild(tot);
+        chart.appendChild(row);
+
+        var cap = document.createElement('p');
+        cap.className = 'pin-chart-caption';
+        var bits = cards(col).map(function (card) {
+          var title = card.querySelector('.pin-card-title');
+          return (title ? title.textContent : 'Show') + ' (' + episodesOf(card) + ')';
+        });
+        cap.textContent = bits.length ? bits.join(' · ') : 'Empty — skipped during playback';
+        chart.appendChild(cap);
+
+        var totalEl = col.querySelector('[data-pin-total]');
+        if (totalEl) {
+          totalEl.textContent = total + (total === 1 ? ' episode' : ' episodes');
+        }
+        var empty = col.querySelector('.pin-empty');
+        if (empty) empty.hidden = cards(col).length > 0;
+        var titleEl = col.querySelector('.pin-column-title');
+        if (titleEl) titleEl.textContent = 'Slot ' + (si + 1);
+        col.dataset.slot = String(si + 1);
+      });
+    }
+    cols.forEach(function (col, si) {
+      cards(col).forEach(function (card, oi) {
+        var slotInput = card.querySelector('[data-pin-slot]');
+        var orderInput = card.querySelector('[data-pin-order]');
+        if (slotInput) slotInput.value = String(si + 1);
+        if (orderInput) orderInput.value = String(oi);
+        var sel = card.querySelector('[data-pin-move]');
+        if (sel) sel.value = String(si + 1);
+      });
+    });
+    if (notify) {
+      editor.dispatchEvent(new CustomEvent('pin-layout-changed', { bubbles: true }));
+    }
+  }
+
+  function addColumn() {
+    var tpl = document.getElementById('pinColumnTemplate');
+    var wrap = editor.querySelector('[data-pin-columns]');
+    if (!tpl || !wrap) return null;
+    var node = tpl.content.firstElementChild.cloneNode(true);
+    wrap.appendChild(node);
+    return node;
+  }
+
+  function applyCount(n) {
+    n = Math.max(1, Math.min(50, parseInt(n, 10) || 1));
+    var cols = columns();
+    var note = editor.querySelector('[data-pin-note]');
+    if (cols.length > n) {
+      var removed = [];
+      cols.slice(n).forEach(function (col) {
+        cards(col).forEach(function (card) { removed.push(card); });
+        col.remove();
+      });
+      cols = columns();
+      removed.forEach(function (card) {
+        var best = 0;
+        var bestTotal = Infinity;
+        cols.forEach(function (col, i) {
+          var t = columnTotal(col);
+          if (t < bestTotal || (t === bestTotal && i < best)) {
+            bestTotal = t;
+            best = i;
+          }
+        });
+        var list = cols[best].querySelector('.pin-cards');
+        if (list) list.appendChild(card);
+      });
+      if (note && removed.length) note.hidden = false;
+    } else {
+      while (columns().length < n) addColumn();
+    }
+    setSelects(n);
+    refresh();
+  }
+
+  editor.addEventListener('click', function (e) {
+    var btn = e.target.closest('[data-pin-move-dir]');
+    if (!btn) return;
+    var card = btn.closest('.pin-card');
+    if (!card || !card.parentElement) return;
+    if (btn.dataset.pinMoveDir === 'up' && card.previousElementSibling) {
+      card.parentElement.insertBefore(card, card.previousElementSibling);
+      refresh(true);
+    } else if (btn.dataset.pinMoveDir === 'down' && card.nextElementSibling) {
+      card.parentElement.insertBefore(card.nextElementSibling, card);
+      refresh(true);
+    }
+  });
+
+  editor.addEventListener('change', function (e) {
+    if (e.target.matches('[data-pin-move]')) {
+      var dest = parseInt(e.target.value, 10) - 1;
+      var card = e.target.closest('.pin-card');
+      var cols = columns();
+      if (!card || dest < 0 || dest >= cols.length) return;
+      var list = cols[dest].querySelector('.pin-cards');
+      if (list) list.appendChild(card);
+      refresh(true);
+      return;
+    }
+    if (e.target.matches('[data-pin-count]')) applyCount(e.target.value);
+  });
+
+  var externalCount = document.getElementById('slotCountInput');
+  if (externalCount && !editor.querySelector('[data-pin-count]')) {
+    externalCount.addEventListener('change', function () {
+      if (editor.hidden) return;
+      applyCount(externalCount.value);
+    });
+  }
+
+  function recountCard(card) {
+    if (!card.dataset.seasons) return;
+    var seasons;
+    try { seasons = JSON.parse(card.dataset.seasons); }
+    catch (err) { return; }
+    var key = card.dataset.key;
+    var startEl = document.querySelector('input[name="start_' + key + '"]:checked');
+    var endEl = document.querySelector('input[name="end_' + key + '"]:checked');
+    var specialsEl = document.querySelector('input[name="specials_' + key + '"]');
+    var start = startEl ? parseInt(startEl.value, 10) : 1;
+    if (isNaN(start)) start = 1;
+    var end = endEl && endEl.value !== '' ? parseInt(endEl.value, 10) : null;
+    var n = 0;
+    seasons.forEach(function (season) {
+      if (season.index === 0) {
+        if (specialsEl && specialsEl.checked) n += season.episodes || 0;
+        return;
+      }
+      if (season.index < start) return;
+      if (end !== null && !isNaN(end) && season.index > end) return;
+      n += season.episodes || 0;
+    });
+    var excludeInput = document.querySelector('input[name="exclude_' + key + '"]');
+    if (excludeInput && excludeInput.value) {
+      excludeInput.value.split(',').forEach(function (tok) {
+        var parts = tok.trim().split(':');
+        if (parts.length !== 2) return;
+        var seasonN = parseInt(parts[0], 10);
+        if (isNaN(seasonN)) return;
+        if (seasonN === 0) {
+          if (specialsEl && specialsEl.checked) n -= 1;
+          return;
+        }
+        if (seasonN < start) return;
+        if (end !== null && !isNaN(end) && seasonN > end) return;
+        n -= 1;
+      });
+    }
+    n = Math.max(0, n);
+    card.dataset.episodes = String(n);
+    var label = card.querySelector('[data-pin-eps]');
+    if (label) label.textContent = n + (n === 1 ? ' ep' : ' eps');
+  }
+
+  document.addEventListener('change', function (e) {
+    var t = e.target;
+    if (!t.name) return;
+    if (t.name.indexOf('start_') !== 0 && t.name.indexOf('end_') !== 0 && t.name.indexOf('specials_') !== 0 && t.name.indexOf('exclude_') !== 0) return;
+    editor.querySelectorAll('.pin-card').forEach(recountCard);
+    refresh();
+  });
+
+  refresh();
+})();
+</script>
