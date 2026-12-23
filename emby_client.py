@@ -43,6 +43,7 @@ import uuid
 
 import requests
 
+import db
 from media_client import (
     EpisodeRef,
     MediaClient,
@@ -168,8 +169,7 @@ def _parse_tvdb_id(prov: dict) -> str | None:
 def _device_id_path() -> str:
     """Where to persist our stable DeviceId. Lives next to the SQLite DB so it
     rides along on the same persistent volume."""
-    db_path = os.environ.get("DB_PATH", "rotator.db")
-    d = os.path.dirname(db_path) or "."
+    d = os.path.dirname(db.DB_PATH) or "."
     return os.path.join(d, "emby_device_id")
 
 
