@@ -2511,9 +2511,18 @@ input.rules-add-value-text { width: 320px; max-width: 100%; text-align: left; }
 
 /* pill radio buttons */
 .pill input[type=radio] { position: absolute; opacity: 0; }
-.pill:has(input:checked) {
-  border-color: var(--accent, #4d96ff);
-  background: rgba(77, 150, 255, 0.16);
+/* Card artwork pills follow the checked radio; no script moves .is-active. */
+.card-art-modes .pill.is-active:not(:has(input:checked)) {
+  background: transparent;
+  color: var(--fg-dim);
+  font-weight: 500;
+  box-shadow: none;
+}
+.card-art-modes .pill:has(input:checked) {
+  background: var(--accent);
+  color: #1a1a1a;
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
 }
 
 .card-art-grid {
