@@ -356,7 +356,9 @@ it from the Docker tab just like a Community App.
   others blank. The picker is hidden and every playlist targets it.
 - **Appdata:** SQLite state lives in `/mnt/user/appdata/linearr/rotator.db` —
   back it up to preserve your playlist configs. Episode/show state lives in
-  each backend.
+  each backend. Leave `DB_PATH` unset (the image uses `/data/rotator.db`).
+  Do not set `DB_PATH=./data/rotator.db` from the bare-metal example — that
+  relative path is not on the appdata volume.
 - **Updates:** container icon → **Check for Updates** (or **Force Update**).
 - **Community Applications:** the `templates/linearr.xml` in this repo is the CA
   template; `ca_profile.xml` describes the repository for CA.
@@ -374,6 +376,9 @@ cd linearr
 cp .env.example .env        # then edit — set your backend credentials
 docker compose up -d
 ```
+
+Compose sets `DB_PATH=/data/rotator.db` even if `.env` still has the
+bare-metal value `./data/rotator.db`. Leave the compose override in place.
 
 To pull a pre-built image instead of building, edit `docker-compose.yml`:
 
@@ -393,6 +398,10 @@ docker compose pull && docker compose up -d     # update (registry image)
 ---
 
 ## Install with `docker run`
+
+Leave `DB_PATH` unset, or set it to `/data/rotator.db`. Do not pass
+`DB_PATH=./data/rotator.db` (the bare-metal `.env` value): that path is
+inside the container filesystem and is lost when the container is recreated.
 
 Single backend (swap in the vars for whichever you use):
 
@@ -539,7 +548,7 @@ set on the Settings page). **At least one backend must be configured.**
 | `WEB_HOST`               | no           | `0.0.0.0`              | `127.0.0.1` to restrict to localhost.                                                          |
 | `WEB_PORT`               | no           | `5005`                 | HTTP port.                                                                                     |
 | `WEB_THREADS`            | no           | `8`                    | Worker threads for the built-in waitress server.                                               |
-| `DB_PATH`                | no           | `./data/rotator.db`    | SQLite file. Docker overrides to `/data/rotator.db`.                                           |
+| `DB_PATH`                | no           | `./data/rotator.db`    | SQLite file. Bare-metal: relative to the working directory. Docker/Unraid: leave unset or use `/data/rotator.db`. A relative path in a container is rewritten to `/data/rotator.db` unless a DB already exists at the relative location. |
 | `WATCHED_KEEP`           | no           | `2`                    | Recently-watched episodes left in each playlist as a fall-asleep buffer.                       |
 | `PRUNE_INTERVAL_MINUTES` | no           | `10`                   | How often the prune + auto-sync sweep runs.                                                    |
 | `FRANCHISE_REFRESH_DAYS` | no           | `7`                    | How often Chronolists franchise definitions refresh from upstream.                              |

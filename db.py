@@ -49,6 +49,7 @@ backend='both' tries to populate both via title+year matching at show-add time.
 
 from __future__ import annotations
 
+import logging
 import os
 import sqlite3
 from contextlib import contextmanager
@@ -57,7 +58,78 @@ from typing import Iterator
 
 from rotation import DEFAULT_SLOT_COUNT, VALID_SORT_MODES
 
-DB_PATH = os.environ.get("DB_PATH", "rotator.db")
+_log = logging.getLogger("db")
+
+_DEFAULT_DB_NAME = "rotator.db"
+_CONTAINER_DATA_DIR = "/data"
+
+
+def running_in_container() -> bool:
+    """True inside Docker/Podman. Unraid and `docker run` both use this."""
+    return os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv")
+
+
+def resolve_db_path(
+    raw: str | None = None,
+    *,
+    cwd: str | None = None,
+    container: bool | None = None,
+) -> str:
+    """Return the SQLite path Linearr should open.
+
+    Bare-metal keeps relative paths such as ``./data/rotator.db``. Inside a
+    container a relative path is resolved against the working directory
+    (``/app`` in the image). If that location is off the persistent ``/data``
+    volume, use ``/data/<filename>`` instead — unless a database file already
+    exists at the relative location, in which case that file is kept so an
+    upgrade does not hide playlists. Existing files are never moved or deleted.
+    """
+    in_container = running_in_container() if container is None else container
+    path = (raw if raw is not None else os.environ.get("DB_PATH") or "").strip()
+    if not path:
+        if in_container:
+            return os.path.join(_CONTAINER_DATA_DIR, _DEFAULT_DB_NAME)
+        return _DEFAULT_DB_NAME
+
+    if os.path.isabs(path):
+        return path
+
+    if not in_container:
+        return path
+
+    base = cwd if cwd is not None else os.getcwd()
+    resolved = os.path.abspath(os.path.join(base, path))
+    data_dir = os.path.abspath(_CONTAINER_DATA_DIR)
+    if resolved == data_dir or resolved.startswith(data_dir + os.sep):
+        return resolved
+
+    if os.path.isfile(resolved):
+        _log.warning(
+            "DB_PATH=%s resolves to %s inside the container, which is not on "
+            "the persistent /data volume. Keeping the existing database so "
+            "playlists stay visible. Copy it to /data/%s and set "
+            "DB_PATH=/data/%s (or unset DB_PATH) before recreating the container.",
+            path,
+            resolved,
+            os.path.basename(resolved) or _DEFAULT_DB_NAME,
+            os.path.basename(resolved) or _DEFAULT_DB_NAME,
+        )
+        return resolved
+
+    persistent = os.path.join(
+        _CONTAINER_DATA_DIR, os.path.basename(path) or _DEFAULT_DB_NAME
+    )
+    _log.info(
+        "DB_PATH=%s is relative and would resolve to %s, which is lost when "
+        "the container is recreated. Using persistent path %s instead.",
+        path,
+        resolved,
+        persistent,
+    )
+    return persistent
+
+
+DB_PATH = resolve_db_path(os.environ.get("DB_PATH"))
 
 
 def _connect() -> sqlite3.Connection:

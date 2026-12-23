@@ -6834,6 +6834,92 @@ def test_missing_show_message():
                          "so the playlist there was left alone.")
 
 
+def test_resolve_db_path_bare_metal_keeps_relative():
+    """Bare-metal installs keep the documented relative DB_PATH."""
+    import db as _db
+
+    got = _db.resolve_db_path("./data/rotator.db", cwd="/opt/linearr", container=False)
+    check("db path: bare-metal keeps ./data/rotator.db", got == "./data/rotator.db", f"got {got!r}")
+    got_default = _db.resolve_db_path("", cwd="/opt/linearr", container=False)
+    check("db path: bare-metal unset stays rotator.db", got_default == "rotator.db", f"got {got_default!r}")
+
+
+def test_resolve_db_path_absolute_unchanged_in_container():
+    import db as _db
+
+    got = _db.resolve_db_path("/data/rotator.db", cwd="/app", container=True)
+    check("db path: absolute /data path is unchanged", got == "/data/rotator.db", f"got {got!r}")
+    custom = _db.resolve_db_path("/mnt/custom/linearr.db", cwd="/app", container=True)
+    check("db path: custom absolute path is unchanged", custom == "/mnt/custom/linearr.db", f"got {custom!r}")
+
+
+def test_resolve_db_path_docker_relative_uses_volume():
+    """README value ./data/rotator.db must land on the persistent /data volume."""
+    import os
+    import tempfile
+    import db as _db
+
+    app_dir = tempfile.mkdtemp()
+    try:
+        got = _db.resolve_db_path("./data/rotator.db", cwd=app_dir, container=True)
+        check("db path: docker ./data/rotator.db maps to /data/rotator.db",
+              got == "/data/rotator.db", f"got {got!r}")
+        got_nodot = _db.resolve_db_path("data/rotator.db", cwd=app_dir, container=True)
+        check("db path: docker data/rotator.db maps to /data/rotator.db",
+              got_nodot == "/data/rotator.db", f"got {got_nodot!r}")
+        ephemeral = os.path.join(app_dir, "data", "rotator.db")
+        check("db path: mapping does not create the ephemeral file",
+              not os.path.exists(ephemeral))
+    finally:
+        import shutil
+        shutil.rmtree(app_dir, ignore_errors=True)
+
+
+def test_resolve_db_path_docker_keeps_existing_relative_db():
+    """If a container already wrote the DB beside the app, keep using that file."""
+    import os
+    import tempfile
+    import db as _db
+
+    app_dir = tempfile.mkdtemp()
+    data_dir = os.path.join(app_dir, "data")
+    os.makedirs(data_dir)
+    existing = os.path.join(data_dir, "rotator.db")
+    with open(existing, "wb") as fh:
+        fh.write(b"existing-db")
+    try:
+        got = _db.resolve_db_path("./data/rotator.db", cwd=app_dir, container=True)
+        check("db path: existing relative DB is kept",
+              os.path.abspath(got) == os.path.abspath(existing), f"got {got!r}")
+        check("db path: existing relative DB is not deleted", os.path.isfile(existing))
+        with open(existing, "rb") as fh:
+            check("db path: existing relative DB is not rewritten", fh.read() == b"existing-db")
+        check("db path: existing relative DB is not copied onto /data",
+              not os.path.isfile("/data/rotator.db") or os.path.abspath(existing) == "/data/rotator.db")
+    finally:
+        import shutil
+        shutil.rmtree(app_dir, ignore_errors=True)
+
+
+def test_device_id_paths_follow_resolved_db_path():
+    import os
+    import db as _db
+    import jellyfin_client as _jc
+    import emby_client as _ec
+
+    orig = _db.DB_PATH
+    try:
+        _db.DB_PATH = "/data/rotator.db"
+        check("jellyfin device_id lives next to resolved DB",
+              _jc._device_id_path() == os.path.join("/data", "device_id"),
+              f"got {_jc._device_id_path()!r}")
+        check("emby device_id lives next to resolved DB",
+              _ec._device_id_path() == os.path.join("/data", "emby_device_id"),
+              f"got {_ec._device_id_path()!r}")
+    finally:
+        _db.DB_PATH = orig
+
+
 def main() -> int:
     tests = [v for k, v in globals().items() if k.startswith("test_")]
     for t in tests:
