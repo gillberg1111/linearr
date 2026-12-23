@@ -3,7 +3,7 @@
 All notable changes to Linearr. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [3.11.3] - 2026-12-23
 
 **Updating from 3.11.1 or earlier with a relative `DB_PATH` in Docker?** Copy
 your database out of the old container first, or the update deletes it. See

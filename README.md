@@ -737,7 +737,7 @@ docker compose pull && docker compose up -d
 **Unraid:** container icon → **Check for Updates** (or **Force Update**).
 
 **Image tags:** `:latest` follows the `main` branch. To stay on one release, use
-its number without the "v", such as `:3.11.2`, or `:3.11` for that series.
+its number without the "v", such as `:3.11.3`, or `:3.11` for that series.
 
 > [!WARNING]
 > **If your container uses a relative `DB_PATH`** such as `./data/rotator.db`,
