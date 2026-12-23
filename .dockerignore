@@ -1,0 +1,25 @@
+# Keep credentials, databases, and local state out of locally built images.
+.env
+.env.*
+!.env.example
+.tmdb_key
+data/
+card_art/
+device_id
+emby_device_id
+**/*.db
+**/*.db-journal
+**/*.db-wal
+**/*.db-shm
+
+# Not needed in the image
+.git/
+.github/
+.venv/
+venv/
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+.idea/
+.vscode/
+.claude/

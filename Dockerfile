@@ -11,7 +11,8 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     WEB_HOST=0.0.0.0 \
     WEB_PORT=5005 \
-    DB_PATH=/data/rotator.db
+    DB_PATH=/data/rotator.db \
+    LINEARR_IMAGE=1
 
 WORKDIR /app
 
