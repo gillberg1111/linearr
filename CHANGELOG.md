@@ -3,6 +3,18 @@
 All notable changes to Linearr. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [3.11.4] - 2026-12-23
+
+### Fixed
+
+- **Selected options are readable again.** Since 3.6.0, the selected episode
+  order, "Push to" servers, and genre mode were dark text on dark blue when
+  creating a playlist.
+
+### Changed
+
+- README brought up to date, with new screenshots taken from a demo library.
+
 ## [3.11.3] - 2026-12-23
 
 **Updating from 3.11.1 or earlier with a relative `DB_PATH` in Docker?** Copy
