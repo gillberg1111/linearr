@@ -3,7 +3,7 @@
 All notable changes to Linearr. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [3.11.4] - 2026-12-23
 
 ### Fixed
 
