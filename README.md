@@ -710,7 +710,7 @@ required.
 
 ```bash
 python tests.py
-# expected: 974 passed, 0 failed, 974 total
+# expected: 987 passed, 0 failed, 987 total
 ```
 
 It covers the pure rotation/sequencing logic (all seven sort modes, splice,
@@ -737,7 +737,7 @@ docker compose pull && docker compose up -d
 **Unraid:** container icon → **Check for Updates** (or **Force Update**).
 
 **Image tags:** `:latest` follows the `main` branch. To stay on one release, use
-its number without the "v", such as `:3.11.1`, or `:3.11` for that series.
+its number without the "v", such as `:3.11.2`, or `:3.11` for that series.
 
 **Python:**
 ```bash
@@ -837,7 +837,7 @@ static/                picker.js + linearr.js (toasts/AJAX) + style.css +
                        bundled Inter font (fonts/).
 defaults/              franchises.json registry + bundled franchise_data/ JSON.
 images/                Banner, logo, favicons, Unraid icon, screenshots.
-tests.py               Self-contained unit tests (974).
+tests.py               Self-contained unit tests (987).
 ```
 
 Linearr serves itself with **waitress** (production WSGI server) in a single

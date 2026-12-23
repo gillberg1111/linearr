@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "3.11.1"
+__version__ = "3.11.2"
 
 import logging
 import math

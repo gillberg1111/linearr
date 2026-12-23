@@ -3,6 +3,18 @@
 All notable changes to Linearr. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [3.11.2] - 2026-12-23
+
+### Fixed
+
+- **Docker playlist DBs stay on `/data` when `DB_PATH` is relative**
+  ([#28](https://github.com/gillberg1111/linearr/pull/28)). In a container, a
+  relative `DB_PATH` such as `./data/rotator.db` now resolves to
+  `/data/rotator.db` unless a database already exists at the old relative
+  location, which is kept with a warning. README and `.env.example` now tell
+  Docker/Unraid users to leave `DB_PATH` unset or use `/data/rotator.db`.
+  Refs #23.
+
 ## [3.11.1] - 2026-12-18
 
 ### Added
