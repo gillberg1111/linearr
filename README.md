@@ -75,39 +75,51 @@ untouched; the future portion regenerates instantly.
 
 ## Screenshots
 
+The shows, movies, and posters below come from a made-up demo library.
+
 <p align="center">
   <img src="images/01-landing.png" alt="Landing page" width="900">
-  <br><sub><em>Landing page — your playlists live here, each card showing its type, backend(s), and episode count.</em></sub>
+  <br><sub><em>Landing page — filter your playlists by name or type. Each card shows its type, servers, and episode count.</em></sub>
 </p>
 
 <p align="center">
-  <img src="images/02-new-playlist.png" alt="Show picker" width="900">
-  <br><sub><em>Show picker — filter through your TV libraries and pick the shows you want in the rotation.</em></sub>
+  <img src="images/02-new-playlist.png" alt="New playlist" width="900">
+  <br><sub><em>Choose how to build a playlist: by show, by genre, or by franchise.</em></sub>
 </p>
 
 <p align="center">
-  <img src="images/03-selected.png" alt="Selected tray" width="900">
-  <br><sub><em>As you pick, shows jump into a pinned "Selected" tray at the top. Order in the tray = the rotation order.</em></sub>
+  <img src="images/03-selected.png" alt="Show picker" width="900">
+  <br><sub><em>Show picker — shows you pick move into the Selected tray. Their order in the tray is the rotation order.</em></sub>
 </p>
 
 <p align="center">
   <img src="images/04-configure.png" alt="Configure page" width="900">
-  <br><sub><em>Per-show configure: season range, specials toggle, sort mode, unwatched-only filter, pruning, and "Push to" backend picker. Every change updates the live preview below without reloading.</em></sub>
+  <br><sub><em>Configure — choose the episode order, servers, seasons, and specials. The preview further down updates with every change.</em></sub>
+</p>
+
+<p align="center">
+  <img src="images/08-pinned-slots.png" alt="Pinned Slots editor" width="900">
+  <br><sub><em>Pinned Slots — give each show a slot and compare slot lengths, or let <b>Suggest slots</b> balance them for you.</em></sub>
+</p>
+
+<p align="center">
+  <img src="images/09-playlist.png" alt="Playlist page" width="900">
+  <br><sub><em>Playlist page — change the order, filters, and shows at any time.</em></sub>
 </p>
 
 <p align="center">
   <img src="images/05-genre.png" alt="Create a genre playlist" width="900">
-  <br><sub><em>Create playlist based on genre.</em></sub>
+  <br><sub><em>Genre playlists — pick genres or build smart rules, and preview the matching shows.</em></sub>
 </p>
 
 <p align="center">
-  <img src="images/06-franchise.png" alt="Franchise playlist picker" width="900">
-  <br><sub><em>Select franchise based playlist that are build in chronological order from Chronolists.com.</em></sub>
+  <img src="images/06-franchise.png" alt="Franchise picker" width="900">
+  <br><sub><em>Franchise playlists — ready-made watch orders. Covers are blurred here.</em></sub>
 </p>
 
 <p align="center">
   <img src="images/07-buildyourown.png" alt="Franchise Playlist Maker" width="900">
-  <br><sub><em>Build your own franchise playlist, or start from one of the bundled watch orders and edit a copy.</em></sub>
+  <br><sub><em>Franchise Playlist Maker — build your own watch order, or edit a copy of a ready-made one.</em></sub>
 </p>
 
 ---
@@ -280,8 +292,9 @@ untouched; the future portion regenerates instantly.
 - **Live playlist order view** — expand "Current playlist order" on any Show
   or Genre playlist page to see the playlist's actual server-side order (air
   dates shown, watched items dimmed) without opening your media server.
-- **No third-party requests** — the Inter font is bundled (was Google Fonts), so
-  the UI loads fully offline and leaks nothing to a CDN.
+- **Few third-party requests** — the font and almost all scripts are bundled. The
+  exceptions are the franchise pages: covers load from TMDB, and the Franchise
+  Playlist Maker loads its drag-and-drop script from jsDelivr.
 - **Hardened by default** — runs on a production WSGI server (waitress) and
   blocks cross-site form posts (CSRF protection that works even with login off).
 
@@ -509,9 +522,10 @@ key). Set `JELLYFIN_USERNAME` / `JELLYFIN_PASSWORD`.
 > [#12999](https://github.com/jellyfin/jellyfin/issues/12999)) — they return
 > 400 "Guid can't be empty" with a key. Authenticating as a user via
 > `POST /Users/AuthenticateByName` (the same path the official web UI uses)
-> works everywhere. The password is used only for that call and held in memory
-> — never written to disk. The resulting token is memory-only and rotated on
-> any 401. A stable DeviceId persists to `<DB_DIR>/device_id`. A dedicated
+> works everywhere. The password is used only for that call. If you set it as
+> an environment variable, Linearr never writes it to disk. If you save it on the
+> Settings page, it's stored unencrypted in the local database, so protect that
+> file. The resulting token is memory-only and rotated on any 401. A stable DeviceId persists to `<DB_DIR>/device_id`. A dedicated
 > low-privilege Jellyfin user works fine.
 
 ### Emby authentication
@@ -541,14 +555,14 @@ set on the Settings page). **At least one backend must be configured.**
 | `PLEX_TOKEN`             | if Plex      | —                      | X-Plex-Token (see above).                                                                      |
 | `JELLYFIN_URL`           | if Jellyfin  | —                      | e.g. `http://192.168.1.100:8096`.                                                              |
 | `JELLYFIN_USERNAME`      | if Jellyfin  | —                      | Jellyfin login name.                                                                           |
-| `JELLYFIN_PASSWORD`      | if Jellyfin  | —                      | Held in memory only; never written to DB.                                                      |
+| `JELLYFIN_PASSWORD`      | if Jellyfin  | —                      | Stored in the local database only if you save it on the Settings page.                         |
 | `EMBY_URL`               | if Emby      | —                      | e.g. `http://192.168.1.100:8096`.                                                              |
 | `EMBY_API_KEY`           | if Emby      | —                      | Emby → Settings → Advanced → API Keys. Needs playlist manage/delete permission.                |
 | `EMBY_USERNAME`          | no           | *(first admin)*        | Which Emby user owns created playlists.                                                        |
 | `WEB_HOST`               | no           | `0.0.0.0`              | `127.0.0.1` to restrict to localhost.                                                          |
 | `WEB_PORT`               | no           | `5005`                 | HTTP port.                                                                                     |
 | `WEB_THREADS`            | no           | `8`                    | Worker threads for the built-in waitress server.                                               |
-| `DB_PATH`                | no           | `./data/rotator.db`    | SQLite file. Bare-metal: relative to the working directory. Docker/Unraid: leave unset or use `/data/rotator.db`. In the Linearr image, a relative path that isn't on a mounted volume is redirected to `/data`; see [Troubleshooting](#troubleshooting). |
+| `DB_PATH`                | no           | `rotator.db`; `/data/rotator.db` in Docker | SQLite file. Bare-metal: relative to the working directory (`.env.example` sets `./data/rotator.db`). Docker/Unraid: leave unset or use `/data/rotator.db`. In the Linearr image, a relative path that isn't on a mounted volume is redirected to `/data`; see [Troubleshooting](#troubleshooting). |
 | `WATCHED_KEEP`           | no           | `2`                    | Recently-watched episodes left in each playlist as a fall-asleep buffer.                       |
 | `PRUNE_INTERVAL_MINUTES` | no           | `10`                   | How often the prune + auto-sync sweep runs.                                                    |
 | `FRANCHISE_REFRESH_DAYS` | no           | `7`                    | How often Chronolists franchise definitions refresh from upstream.                              |
@@ -570,14 +584,17 @@ set on the Settings page). **At least one backend must be configured.**
 
 - **Media Backends** — connection fields for Plex / Jellyfin / Emby, each with
   a **Test connection** button. Saved values override the matching env var,
-  apply immediately (no restart), and are stored in the local database; env
-  vars remain the fallback.
+  apply immediately (no restart), and are stored unencrypted in the local
+  database; env vars remain the fallback.
+- **Login & Security** — turn on an optional username and password for the web UI.
 - **REST API key** — auto-generated on first boot; view/regenerate here. Pin it
   across restarts with `LINEARR_API_KEY`.
 - **TMDB API key** — required by the Franchise Playlist Maker (v3 key or v4 Read
   Access Token).
 - **Outbound webhooks** — add URLs (with optional labels) and a **Send test**
   button.
+- **Manual show matches** — review, add, or remove links between shows that have
+  different names on different servers.
 
 ---
 
@@ -686,9 +703,20 @@ removal, user/device deletion, image/subtitle/asset deletion, and more).
 
 **REST API** (`/api/v1/`) — all routes require the API key as a
 `Authorization: Bearer <key>` header or `?api_key=` query param (view it on the
-Settings page). Endpoints: list playlists, get a playlist's detail + rules,
-trigger a sync, list configured backends with health checks, get the genre
-cache, and get playlist stats.
+Settings page).
+
+| Method | Path                            | Returns                                          |
+| ------ | ------------------------------- | ------------------------------------------------ |
+| `GET`  | `/api/v1/playlists`             | All playlists                                    |
+| `GET`  | `/api/v1/playlists/{id}`        | One playlist with its shows, slots, and rules    |
+| `POST` | `/api/v1/playlists/{id}/sync`   | Syncs now and returns the result                 |
+| `GET`  | `/api/v1/playlists/{id}/stats`  | Results of the last sync (404 before the first)  |
+| `GET`  | `/api/v1/backends`              | Configured servers and whether each is reachable |
+| `GET`  | `/api/v1/genres`                | Genres found on each server                      |
+
+```bash
+curl -X POST -H "Authorization: Bearer YOUR_KEY" http://localhost:5005/api/v1/playlists/1/sync
+```
 
 A sync returns `added` and `removed` counts, plus `failed_backends` (servers
 whose playlist wasn't updated) and `shows_not_found` (the `title` and `backend`
@@ -705,10 +733,11 @@ background thread — a failing endpoint is logged but never interrupts a sync.
 
 ## Running tests
 
-The unit-test suite is stdlib-only — no Plex, Jellyfin, Emby, or network
-required.
+The tests need no Plex, Jellyfin, Emby, or test framework, only the app's own
+requirements.
 
 ```bash
+pip install -r requirements.txt
 python tests.py
 # expected: 1019 passed, 0 failed, 1019 total
 ```
@@ -847,13 +876,14 @@ jellyfin_client.py     JellyfinClient — REST; user/password auth; DELETE guard
 emby_client.py         EmbyClient — REST; API-key auth; own DELETE guard.
 rotation.py            Pure interleave / air-date-sort / splice / prune logic.
 db.py                  SQLite schema, introspection migrations, helpers.
+auth.py                Optional web-UI login (hashed password, rate limiting).
 scheduler.py           APScheduler: prune + sync + genre-cache + franchise refresh.
 webhooks.py            Outbound webhook delivery (fire-and-forget).
 tmdb_client.py         TMDB client for the Franchise Maker (v3 key / v4 token).
 chronolists_client.py  Chronolists public API + parser.
-templates/             Jinja pages (index, new, configure, playlist, new_genre,
-                       new_franchise, franchise_maker, settings, base, partials)
-                       + linearr.xml (Unraid CA template).
+templates/             Jinja pages (index, new_type, new, configure, playlist,
+                       new_genre, new_franchise, franchise_maker, settings,
+                       login, base, partials) + Unraid CA templates.
 static/                picker.js + linearr.js (toasts/AJAX) + style.css +
                        bundled Inter font (fonts/).
 defaults/              franchises.json registry + bundled franchise_data/ JSON.
