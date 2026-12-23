@@ -64,67 +64,99 @@ _DEFAULT_DB_NAME = "rotator.db"
 _CONTAINER_DATA_DIR = "/data"
 
 
-def running_in_container() -> bool:
-    """True inside Docker/Podman. Unraid and `docker run` both use this."""
-    return os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv")
+def running_in_linearr_image() -> bool:
+    """True inside the Linearr Docker image, which sets LINEARR_IMAGE=1.
+
+    Deliberately not a generic container check: a source checkout run in a dev
+    container or Toolbox has no /data volume and must behave like bare metal.
+    """
+    return os.environ.get("LINEARR_IMAGE", "").strip() == "1"
+
+
+def _on_mounted_volume(path: str) -> bool:
+    """True if ``path`` or any parent below ``/`` is a mount point."""
+    while path != os.path.dirname(path):
+        if os.path.ismount(path):
+            return True
+        path = os.path.dirname(path)
+    return False
 
 
 def resolve_db_path(
     raw: str | None = None,
     *,
     cwd: str | None = None,
-    container: bool | None = None,
+    in_image: bool | None = None,
 ) -> str:
     """Return the SQLite path Linearr should open.
 
-    Bare-metal keeps relative paths such as ``./data/rotator.db``. Inside a
-    container a relative path is resolved against the working directory
-    (``/app`` in the image). If that location is off the persistent ``/data``
-    volume, use ``/data/<filename>`` instead — unless a database file already
-    exists at the relative location, in which case that file is kept so an
-    upgrade does not hide playlists. Existing files are never moved or deleted.
+    Outside the Linearr image, and for absolute paths, ``DB_PATH`` is used as
+    given. In the image a relative path resolves under ``/app``, which is lost
+    when the container is recreated, so it is chosen in this order:
+
+    1. On a mounted volume: keep it, unless only ``/data`` has a database.
+    2. ``/data/<filename>`` already exists: use that.
+    3. A database exists at the relative location: keep it, with a warning.
+    4. Otherwise use ``/data/<filename>``.
+
+    Existing files are never moved or deleted.
     """
-    in_container = running_in_container() if container is None else container
+    image = running_in_linearr_image() if in_image is None else in_image
     path = (raw if raw is not None else os.environ.get("DB_PATH") or "").strip()
     if not path:
-        if in_container:
+        if image:
             return os.path.join(_CONTAINER_DATA_DIR, _DEFAULT_DB_NAME)
         return _DEFAULT_DB_NAME
 
-    if os.path.isabs(path):
+    if os.path.isabs(path) or not image:
         return path
 
-    if not in_container:
-        return path
-
-    base = cwd if cwd is not None else os.getcwd()
-    resolved = os.path.abspath(os.path.join(base, path))
-    data_dir = os.path.abspath(_CONTAINER_DATA_DIR)
-    if resolved == data_dir or resolved.startswith(data_dir + os.sep):
-        return resolved
-
-    if os.path.isfile(resolved):
-        _log.warning(
-            "DB_PATH=%s resolves to %s inside the container, which is not on "
-            "the persistent /data volume. Keeping the existing database so "
-            "playlists stay visible. Copy it to /data/%s and set "
-            "DB_PATH=/data/%s (or unset DB_PATH) before recreating the container.",
-            path,
-            resolved,
-            os.path.basename(resolved) or _DEFAULT_DB_NAME,
-            os.path.basename(resolved) or _DEFAULT_DB_NAME,
-        )
+    resolved = os.path.realpath(os.path.join(cwd or os.getcwd(), path))
+    data_dir = os.path.realpath(_CONTAINER_DATA_DIR)
+    if resolved.startswith(data_dir + os.sep):
         return resolved
 
     persistent = os.path.join(
         _CONTAINER_DATA_DIR, os.path.basename(path) or _DEFAULT_DB_NAME
     )
-    _log.info(
-        "DB_PATH=%s is relative and would resolve to %s, which is lost when "
-        "the container is recreated. Using persistent path %s instead.",
-        path,
-        resolved,
-        persistent,
+    relative_exists = os.path.isfile(resolved)
+    persistent_exists = os.path.isfile(persistent)
+
+    if _on_mounted_volume(resolved) and (relative_exists or not persistent_exists):
+        return resolved
+
+    # These run before app.py configures logging, when only WARNING and above
+    # reach the container log.
+    if persistent_exists:
+        if relative_exists:
+            _log.warning(
+                "Found databases at both %s and %s. Using %s. Set DB_PATH=%s "
+                "to make this explicit.",
+                persistent, resolved, persistent, persistent,
+            )
+        else:
+            _log.warning(
+                "DB_PATH=%s is a relative path. Using the existing database at "
+                "%s. Set DB_PATH=%s to make this explicit.",
+                path, persistent, persistent,
+            )
+        return persistent
+
+    if relative_exists:
+        _log.warning(
+            "DB_PATH=%s resolves to %s, which is lost when the container is "
+            "recreated. Keeping it for now so your playlists stay visible. "
+            "Before recreating or updating the container, stop it and copy %s "
+            "to %s, along with card_art/, device_id and emby_device_id from "
+            "the same folder if they exist. Then set DB_PATH=%s.",
+            path, resolved, resolved, persistent, persistent,
+        )
+        return resolved
+
+    _log.warning(
+        "DB_PATH=%s resolves to %s, which is lost when the container is "
+        "recreated. Using %s instead. Set DB_PATH=%s to make this explicit.",
+        path, resolved, persistent, persistent,
     )
     return persistent
 

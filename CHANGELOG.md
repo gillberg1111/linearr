@@ -3,6 +3,35 @@
 All notable changes to Linearr. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [3.11.3] - 2026-12-23
+
+**Updating from 3.11.1 or earlier with a relative `DB_PATH` in Docker?** Copy
+your database out of the old container first, or the update deletes it. See
+[Updating](README.md#updating). The 3.11.2 notes said an existing database is
+kept, but that only holds while the same container exists.
+
+### Fixed
+
+- **A volume mounted at the relative `DB_PATH` location is used again.** 3.11.2
+  wrote new databases to `/data` even when, for example, `/app/data` was the
+  mounted volume, so they could be lost when the container was recreated.
+- **Running from source inside a dev container or Toolbox works again.** 3.11.2
+  treated every container as the Linearr image and used `/data`, which failed
+  with a permission error or skipped an existing `rotator.db`. The image now
+  identifies itself with `LINEARR_IMAGE=1`.
+- With a relative `DB_PATH` in Docker, a database already in `/data` is now
+  used ahead of a leftover copy inside the container.
+- The relative `DB_PATH` warning now covers playlist artwork and device ids,
+  gives correct advice for custom filenames, and also appears in the container
+  log when the path is redirected.
+
+### Security
+
+- **Locally built images no longer include `.env` or your database.** A new
+  `.dockerignore` excludes them. Images from ghcr.io are built from a clean
+  checkout. If you shared an image you built yourself, change the credentials
+  that were in your `.env`.
+
 ## [3.11.2] - 2026-12-23
 
 ### Fixed

@@ -6834,71 +6834,117 @@ def test_missing_show_message():
                          "so the playlist there was left alone.")
 
 
-def test_resolve_db_path_bare_metal_keeps_relative():
-    """Bare-metal installs keep the documented relative DB_PATH."""
-    import db as _db
-
-    got = _db.resolve_db_path("./data/rotator.db", cwd="/opt/linearr", container=False)
-    check("db path: bare-metal keeps ./data/rotator.db", got == "./data/rotator.db", f"got {got!r}")
-    got_default = _db.resolve_db_path("", cwd="/opt/linearr", container=False)
-    check("db path: bare-metal unset stays rotator.db", got_default == "rotator.db", f"got {got_default!r}")
-
-
-def test_resolve_db_path_absolute_unchanged_in_container():
-    import db as _db
-
-    got = _db.resolve_db_path("/data/rotator.db", cwd="/app", container=True)
-    check("db path: absolute /data path is unchanged", got == "/data/rotator.db", f"got {got!r}")
-    custom = _db.resolve_db_path("/mnt/custom/linearr.db", cwd="/app", container=True)
-    check("db path: custom absolute path is unchanged", custom == "/mnt/custom/linearr.db", f"got {custom!r}")
-
-
-def test_resolve_db_path_docker_relative_uses_volume():
-    """README value ./data/rotator.db must land on the persistent /data volume."""
+def _resolve_db_case(raw, *, relative=False, persistent=False, mounted=False,
+                     in_image=True):
+    """Run resolve_db_path in a sandbox. Returns (which, log text), where which
+    is "relative", "persistent", or the returned path."""
+    import logging as _logging
     import os
+    import shutil
     import tempfile
     import db as _db
 
-    app_dir = tempfile.mkdtemp()
-    try:
-        got = _db.resolve_db_path("./data/rotator.db", cwd=app_dir, container=True)
-        check("db path: docker ./data/rotator.db maps to /data/rotator.db",
-              got == "/data/rotator.db", f"got {got!r}")
-        got_nodot = _db.resolve_db_path("data/rotator.db", cwd=app_dir, container=True)
-        check("db path: docker data/rotator.db maps to /data/rotator.db",
-              got_nodot == "/data/rotator.db", f"got {got_nodot!r}")
-        ephemeral = os.path.join(app_dir, "data", "rotator.db")
-        check("db path: mapping does not create the ephemeral file",
-              not os.path.exists(ephemeral))
-    finally:
-        import shutil
-        shutil.rmtree(app_dir, ignore_errors=True)
-
-
-def test_resolve_db_path_docker_keeps_existing_relative_db():
-    """If a container already wrote the DB beside the app, keep using that file."""
-    import os
-    import tempfile
-    import db as _db
-
-    app_dir = tempfile.mkdtemp()
-    data_dir = os.path.join(app_dir, "data")
+    root = os.path.realpath(tempfile.mkdtemp())
+    app_dir, data_dir = os.path.join(root, "app"), os.path.join(root, "data")
+    os.makedirs(app_dir)
     os.makedirs(data_dir)
-    existing = os.path.join(data_dir, "rotator.db")
-    with open(existing, "wb") as fh:
-        fh.write(b"existing-db")
+    rel_file = os.path.normpath(os.path.join(app_dir, raw or "rotator.db"))
+    per_file = os.path.join(data_dir, os.path.basename(raw) or "rotator.db")
+    os.makedirs(os.path.dirname(rel_file), exist_ok=True)
+    for wanted, path in ((relative, rel_file), (persistent, per_file)):
+        if wanted:
+            with open(path, "wb") as fh:
+                fh.write(b"existing-db")
+
+    records = []
+    handler = _logging.Handler()
+    handler.emit = lambda r: records.append((r.levelno, r.getMessage()))
+    orig = (_db._CONTAINER_DATA_DIR, _db.os.path.ismount, _db._log.propagate)
     try:
-        got = _db.resolve_db_path("./data/rotator.db", cwd=app_dir, container=True)
-        check("db path: existing relative DB is kept",
-              os.path.abspath(got) == os.path.abspath(existing), f"got {got!r}")
-        check("db path: existing relative DB is not deleted", os.path.isfile(existing))
-        with open(existing, "rb") as fh:
-            check("db path: existing relative DB is not rewritten", fh.read() == b"existing-db")
-        check("db path: existing relative DB is not copied onto /data",
-              not os.path.isfile("/data/rotator.db") or os.path.abspath(existing) == "/data/rotator.db")
+        _db._CONTAINER_DATA_DIR = data_dir
+        _db.os.path.ismount = lambda p: mounted and p == os.path.dirname(rel_file)
+        _db._log.propagate = False
+        _db._log.addHandler(handler)
+        got = _db.resolve_db_path(raw, cwd=app_dir, in_image=in_image)
+        intact = (os.path.isfile(rel_file) == relative
+                  and os.path.isfile(per_file) == persistent)
     finally:
-        import shutil
-        shutil.rmtree(app_dir, ignore_errors=True)
+        _db._CONTAINER_DATA_DIR, _db.os.path.ismount, _db._log.propagate = orig
+        _db._log.removeHandler(handler)
+        shutil.rmtree(root, ignore_errors=True)
+    check(f"db path: files untouched ({raw!r}, rel={relative}, data={persistent}, "
+          f"mount={mounted}, image={in_image})", intact)
+    which = {rel_file: "relative", per_file: "persistent"}.get(got, got)
+    # Only WARNING and above is visible before app.py configures logging.
+    return which, " ".join(m for lvl, m in records if lvl >= _logging.WARNING)
+
+
+def test_resolve_db_path_outside_image_unchanged():
+    """Source installs, including in dev containers, keep the 3.11.1 paths."""
+    for raw, want in (("./data/rotator.db", "./data/rotator.db"), ("", "rotator.db")):
+        got, logs = _resolve_db_case(raw, in_image=False, persistent=True)
+        check(f"db path: outside image {raw!r} -> {want!r}", got == want, f"got {got!r}")
+        check(f"db path: outside image {raw!r} logs nothing", not logs, logs)
+
+
+def test_running_in_linearr_image_uses_marker_only():
+    import os
+    import db as _db
+
+    saved = os.environ.pop("LINEARR_IMAGE", None)
+    orig_exists = os.path.exists
+    try:
+        os.path.exists = lambda p: (
+            p in ("/.dockerenv", "/run/.containerenv") or orig_exists(p))
+        check("db path: a generic container is not the Linearr image",
+              not _db.running_in_linearr_image())
+        os.environ["LINEARR_IMAGE"] = "1"
+        check("db path: LINEARR_IMAGE=1 marks the image", _db.running_in_linearr_image())
+    finally:
+        os.path.exists = orig_exists
+        os.environ.pop("LINEARR_IMAGE", None)
+        if saved is not None:
+            os.environ["LINEARR_IMAGE"] = saved
+
+
+def test_resolve_db_path_absolute_unchanged_in_image():
+    import db as _db
+
+    for path in ("/data/rotator.db", "/mnt/custom/linearr.db"):
+        got = _db.resolve_db_path(path, cwd="/app", in_image=True)
+        check(f"db path: absolute {path} is unchanged", got == path, f"got {got!r}")
+
+
+def test_resolve_db_path_in_image():
+    """Which database wins in the image, for every mix of files and mounts."""
+    raw = "./data/rotator.db"
+    cases = [
+        # relative, persistent, mounted, expected, warns
+        (False, False, False, "persistent", True),
+        (False, True, False, "persistent", True),
+        (True, False, False, "relative", True),
+        (True, True, False, "persistent", True),
+        (False, False, True, "relative", False),
+        (True, False, True, "relative", False),
+        (True, True, True, "relative", False),
+        (False, True, True, "persistent", True),
+    ]
+    for rel, per, mnt, want, warns in cases:
+        got, logs = _resolve_db_case(raw, relative=rel, persistent=per, mounted=mnt)
+        label = f"rel={rel} data={per} mount={mnt}"
+        check(f"db path: image {label} -> {want}", got == want, f"got {got!r}")
+        check(f"db path: image {label} warns={warns}", bool(logs) == warns, logs)
+    got, _ = _resolve_db_case("")
+    check("db path: image with empty DB_PATH uses /data", got == "persistent", f"got {got!r}")
+
+
+def test_resolve_db_path_migration_warning_is_complete():
+    got, logs = _resolve_db_case("./data/linearr.db", relative=True)
+    check("db path: custom filename is kept", got == "relative", f"got {got!r}")
+    for needle in ("card_art/", "device_id", "emby_device_id", "data/linearr.db."):
+        check(f"db path: migration warning mentions {needle}", needle in logs, logs)
+    check("db path: migration warning never suggests unsetting DB_PATH",
+          "unset" not in logs, logs)
 
 
 def test_device_id_paths_follow_resolved_db_path():

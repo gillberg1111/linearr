@@ -548,7 +548,7 @@ set on the Settings page). **At least one backend must be configured.**
 | `WEB_HOST`               | no           | `0.0.0.0`              | `127.0.0.1` to restrict to localhost.                                                          |
 | `WEB_PORT`               | no           | `5005`                 | HTTP port.                                                                                     |
 | `WEB_THREADS`            | no           | `8`                    | Worker threads for the built-in waitress server.                                               |
-| `DB_PATH`                | no           | `./data/rotator.db`    | SQLite file. Bare-metal: relative to the working directory. Docker/Unraid: leave unset or use `/data/rotator.db`. A relative path in a container is rewritten to `/data/rotator.db` unless a DB already exists at the relative location. |
+| `DB_PATH`                | no           | `./data/rotator.db`    | SQLite file. Bare-metal: relative to the working directory. Docker/Unraid: leave unset or use `/data/rotator.db`. In the Linearr image, a relative path that isn't on a mounted volume is redirected to `/data`; see [Troubleshooting](#troubleshooting). |
 | `WATCHED_KEEP`           | no           | `2`                    | Recently-watched episodes left in each playlist as a fall-asleep buffer.                       |
 | `PRUNE_INTERVAL_MINUTES` | no           | `10`                   | How often the prune + auto-sync sweep runs.                                                    |
 | `FRANCHISE_REFRESH_DAYS` | no           | `7`                    | How often Chronolists franchise definitions refresh from upstream.                              |
@@ -710,7 +710,7 @@ required.
 
 ```bash
 python tests.py
-# expected: 987 passed, 0 failed, 987 total
+# expected: 1019 passed, 0 failed, 1019 total
 ```
 
 It covers the pure rotation/sequencing logic (all seven sort modes, splice,
@@ -737,7 +737,22 @@ docker compose pull && docker compose up -d
 **Unraid:** container icon → **Check for Updates** (or **Force Update**).
 
 **Image tags:** `:latest` follows the `main` branch. To stay on one release, use
-its number without the "v", such as `:3.11.2`, or `:3.11` for that series.
+its number without the "v", such as `:3.11.3`, or `:3.11` for that series.
+
+> [!WARNING]
+> **If your container uses a relative `DB_PATH`** such as `./data/rotator.db`,
+> and nothing is mounted at `/app/data`, updating deletes your playlists along
+> with the old container. This mainly affects 3.11.1 and earlier. Copy the data
+> into your `/data` volume *before* you update:
+>
+> ```bash
+> docker stop linearr
+> docker cp linearr:/app/data/. /path/to/appdata/
+> ```
+>
+> Replace `/path/to/appdata` with the host folder mounted at `/data`. This
+> overwrites files with the same names there, so check that folder first. Then
+> remove `DB_PATH` (or set it to `/data/rotator.db`) and update.
 
 **Python:**
 ```bash
@@ -752,6 +767,12 @@ older version if you need to.
 ---
 
 ## Troubleshooting
+
+**Playlists vanished after updating the container** — check for a relative
+`DB_PATH` such as `./data/rotator.db`. Unset it or use `/data/rotator.db`. The
+Linearr image uses a relative path only if it's on a mounted volume, or if the
+sole existing database is there. Otherwise it uses `/data`. The container log
+says which database was chosen whenever that differs from your setting.
 
 **"Couldn't reach <backend>" on the New playlist page** — confirm the URL is
 reachable from inside the container, and use the LAN IP (not `localhost`) when
@@ -837,7 +858,7 @@ static/                picker.js + linearr.js (toasts/AJAX) + style.css +
                        bundled Inter font (fonts/).
 defaults/              franchises.json registry + bundled franchise_data/ JSON.
 images/                Banner, logo, favicons, Unraid icon, screenshots.
-tests.py               Self-contained unit tests (987).
+tests.py               Self-contained unit tests (1019).
 ```
 
 Linearr serves itself with **waitress** (production WSGI server) in a single
